@@ -1,0 +1,60 @@
+#!/bin/sh /etc/rc.common
+# Mount the vendor WIFIFW partition read-only and expose the ath12k blobs that
+# are byte-identical to it as symlinks, instead of carrying a second copy in
+# the rootfs.
+#
+# WIFIFW is a squashfs already present in eMMC (partition "0:WIFIFW", 10 MiB).
+# Its qcn9224/ directory matches ath12k/QCN9274/hw2.0 exactly for amss.bin,
+# Data.msc, m3.bin, regdb.bin, fw_ini_cfg.bin, qdss_trace_config.bin,
+# rxgainlutSKY_6G.bin, firmware_rdp_feature*.ini and wifi_filter_name*.
+#
+# Must run before kmodloader brings up ath12k, hence START well below
+# /etc/init.d/boot.
+START=04
+
+MNT=/lib/firmware/wififw
+FWDIR=/lib/firmware/ath12k/QCN9274/hw2.0
+
+# Only files verified byte-identical against the shipped set. firmware-2.bin,
+# board-2.bin and rxgainlut.bin are NOT in flash and stay in the rootfs.
+LINKED="amss.bin Data.msc m3.bin regdb.bin fw_ini_cfg.bin qdss_trace_config.bin \
+	rxgainlutSKY_6G.bin firmware_rdp_feature.ini firmware_rdp_feature_512P.ini \
+	wifi_filter_name wifi_filter_name_rev4.0 wifi_filter_name_rev4.1 \
+	wifi_filter_name_rev4.2"
+
+start() {
+	. /lib/functions.sh
+
+	local part
+	part=$(find_mmc_part "0:WIFIFW")
+	if [ -z "$part" ] || [ ! -b "$part" ]; then
+		logger -t wififw "0:WIFIFW partition not found, ath12k will use rootfs copies only"
+		return 0
+	fi
+
+	mkdir -p "$MNT"
+	if ! mountpoint -q "$MNT"; then
+		if ! mount -t squashfs -o ro "$part" "$MNT" 2>/dev/null; then
+			logger -t wififw "failed to mount $part on $MNT"
+			return 0
+		fi
+	fi
+
+	[ -d "$MNT/qcn9224" ] || {
+		logger -t wififw "$MNT/qcn9224 missing, leaving firmware paths untouched"
+		return 0
+	}
+
+	mkdir -p "$FWDIR"
+	local f
+	for f in $LINKED; do
+		[ -e "$MNT/qcn9224/$f" ] || continue
+		[ -e "$FWDIR/$f" ] && continue
+		ln -sf "$MNT/qcn9224/$f" "$FWDIR/$f"
+	done
+}
+
+stop() {
+	mountpoint -q "$MNT" && umount "$MNT"
+	return 0
+}

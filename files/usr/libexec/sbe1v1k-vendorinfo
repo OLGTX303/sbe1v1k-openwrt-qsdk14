@@ -1,0 +1,57 @@
+#!/bin/sh
+# Read the Askey manufacturing data block out of the ART partition.
+#
+# There is no separate "Mass Product Data" partition on this board - the eMMC
+# holds only bootloader/firmware/rootfs partitions - so the vendor block lives
+# inside 0:ART, which is also where the MAC base comes from (see the ethaddr
+# nvmem cell in the DTS). Layout confirmed against the stock firmware's
+# /sbin/mf_tool and a dump of the stock ART partition: 64-byte NUL-padded slots
+# starting at 0xf4000.
+#
+#   0xf4000  manufacturer      0xf4140  serial number
+#   0xf4040  OUI               0xf4180  2.4G SSID
+#   0xf4080  model             0xf41c0  2.4G key
+#   0xf40c0  hardware revision 0xf4300  WPS PIN
+#
+# Only the non-secret identity fields are printed. The per-band SSID keys and
+# the WPS PIN sit in the same block and are deliberately NOT emitted - this
+# runs behind a LuCI ACL, and there is no reason to expose credentials to
+# anything that only wants the serial number.
+#
+# Output: one "key<TAB>value" per line.
+
+ART=
+
+# Prefer looking the partition up by label, the way mf_tool does, so this keeps
+# working if the partition numbering ever changes.
+for u in /sys/block/mmcblk0/mmcblk0p*/uevent; do
+	[ -r "$u" ] || continue
+	if grep -q '^PARTNAME=0:ART$' "$u" 2>/dev/null; then
+		ART="/dev/$(sed -n 's/^DEVNAME=//p' "$u")"
+		break
+	fi
+done
+
+# Fall back to the known partition index if the label lookup fails.
+[ -n "$ART" ] && [ -b "$ART" ] || ART=/dev/mmcblk0p20
+[ -b "$ART" ] || exit 0
+
+field() {
+	dd if="$ART" bs=1 skip="$1" count=64 2>/dev/null | tr -d '\000' | tr -d '\r\n'
+}
+
+emit() {
+	v=$(field "$2")
+	case "$v" in
+	''|*[![:print:]]*) return ;;
+	esac
+	printf '%s\t%s\n' "$1" "$v"
+}
+
+emit manufacturer 999424   # 0xf4000
+emit oui          999488   # 0xf4040
+emit model        999552   # 0xf4080
+emit hwrev        999616   # 0xf40c0
+emit serial       999744   # 0xf4140
+
+exit 0

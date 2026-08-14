@@ -1,0 +1,17 @@
+--- a/package/network/utils/nftables/Makefile
++++ b/package/network/utils/nftables/Makefile
+@@ -38,7 +38,13 @@
+   CATEGORY:=Network
+   SUBMENU:=Firewall
+   TITLE:=nftables userspace utility
+-  DEPENDS:=+kmod-nft-core +libnftnl
++# QSDK ships no kernel-module packages at all (package/kernel/linux/modules
++# does not exist - every definition sits in modules.disabled), so the
++# kmod-nft-* packages this normally depends on cannot be built. The
++# equivalent symbols are compiled into the kernel instead
++# (CONFIG_NF_TABLES/NF_NAT/NFT_FIB/... =y in target config-6.6), so the
++# dependencies are dropped rather than satisfied.
++  DEPENDS:=+libnftnl
+   URL:=http://netfilter.org/projects/nftables/
+   PROVIDES:=nftables
+ endef

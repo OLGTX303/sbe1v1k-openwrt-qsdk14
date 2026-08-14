@@ -1,0 +1,10 @@
+{
+	"luci-sbe1v1k-serial": {
+		"description": "Read board manufacturing identity (serial, model, hw revision)",
+		"read": {
+			"file": {
+				"/usr/libexec/sbe1v1k-vendorinfo": [ "exec" ]
+			}
+		}
+	}
+}

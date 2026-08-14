@@ -1,0 +1,84 @@
+--- a/lang/golang/golang/Makefile
++++ b/lang/golang/golang/Makefile
+@@ -7,8 +7,8 @@
+ 
+ include $(TOPDIR)/rules.mk
+ 
+-GO_VERSION_MAJOR_MINOR:=1.23
+-GO_VERSION_PATCH:=12
++GO_VERSION_MAJOR_MINOR:=1.25
++GO_VERSION_PATCH:=6
+ 
+ PKG_NAME:=golang
+ PKG_VERSION:=$(GO_VERSION_MAJOR_MINOR)$(if $(GO_VERSION_PATCH),.$(GO_VERSION_PATCH))
+@@ -20,7 +20,7 @@
+ 
+ PKG_SOURCE:=go$(PKG_VERSION).src.tar.gz
+ PKG_SOURCE_URL:=$(GO_SOURCE_URLS)
+-PKG_HASH:=e1cce9379a24e895714a412c7ddd157d2614d9edbe83a84449b6e1840b4f1226
++PKG_HASH:=58cbf771e44d76de6f56d19e33b77d745a1e489340922875e46585b975c2b059
+ 
+ PKG_MAINTAINER:=Jeffery To <jeffery.to@gmail.com>
+ PKG_LICENSE:=BSD-3-Clause
+@@ -101,6 +101,15 @@
+ 
+ BOOTSTRAP_1_20_BUILD_DIR:=$(HOST_BUILD_DIR)/.go_bootstrap_1.20
+ 
++# Go 1.24+ refuses to build with anything older than Go 1.22.6 ("building Go
++# requires Go 1.22.6 or later"), so the 1.4 -> 1.17 -> 1.20 chain needs one more
++# link before it can produce the current toolchain.
++BOOTSTRAP_1_23_SOURCE:=go1.23.12.src.tar.gz
++BOOTSTRAP_1_23_SOURCE_URL:=$(GO_SOURCE_URLS)
++BOOTSTRAP_1_23_HASH:=e1cce9379a24e895714a412c7ddd157d2614d9edbe83a84449b6e1840b4f1226
++
++BOOTSTRAP_1_23_BUILD_DIR:=$(HOST_BUILD_DIR)/.go_bootstrap_1.23
++
+ include $(INCLUDE_DIR)/host-build.mk
+ include $(INCLUDE_DIR)/package.mk
+ include ../golang-compiler.mk
+@@ -111,6 +120,7 @@
+ BOOTSTRAP_UNPACK:=$(HOST_TAR) -C "$(BOOTSTRAP_BUILD_DIR)" --strip-components=1 -xzf "$(DL_DIR)/$(BOOTSTRAP_SOURCE)"
+ BOOTSTRAP_1_17_UNPACK:=$(HOST_TAR) -C "$(BOOTSTRAP_1_17_BUILD_DIR)" --strip-components=1 -xzf "$(DL_DIR)/$(BOOTSTRAP_1_17_SOURCE)"
+ BOOTSTRAP_1_20_UNPACK:=$(HOST_TAR) -C "$(BOOTSTRAP_1_20_BUILD_DIR)" --strip-components=1 -xzf "$(DL_DIR)/$(BOOTSTRAP_1_20_SOURCE)"
++BOOTSTRAP_1_23_UNPACK:=$(HOST_TAR) -C "$(BOOTSTRAP_1_23_BUILD_DIR)" --strip-components=1 -xzf "$(DL_DIR)/$(BOOTSTRAP_1_23_SOURCE)"
+ 
+ # don't strip ELF executables in test data
+ RSTRIP:=:
+@@ -239,6 +249,22 @@
+ 
+ $(eval $(call GoCompiler/AddProfile,Bootstrap-1.20,$(BOOTSTRAP_1_20_BUILD_DIR),,bootstrap-1.20,$(GO_HOST_OS_ARCH)))
+ 
++# Bootstrap 1.23
++
++define Download/golang-bootstrap-1.23
++  FILE:=$(BOOTSTRAP_1_23_SOURCE)
++  URL:=$(BOOTSTRAP_1_23_SOURCE_URL)
++  HASH:=$(BOOTSTRAP_1_23_HASH)
++endef
++$(eval $(call Download,golang-bootstrap-1.23))
++
++define Bootstrap-1.23/Prepare
++	mkdir -p "$(BOOTSTRAP_1_23_BUILD_DIR)" && $(BOOTSTRAP_1_23_UNPACK) ;
++endef
++Hooks/HostPrepare/Post+=Bootstrap-1.23/Prepare
++
++$(eval $(call GoCompiler/AddProfile,Bootstrap-1.23,$(BOOTSTRAP_1_23_BUILD_DIR),,bootstrap-1.23,$(GO_HOST_OS_ARCH)))
++
+ # Host
+ 
+ ifeq ($(GO_HOST_PIE_SUPPORTED),1)
+@@ -280,8 +306,13 @@
+ 		$(HOST_GO_VARS) \
+ 	)
+ 
+-	$(call GoCompiler/Host/Make, \
++	$(call GoCompiler/Bootstrap-1.23/Make, \
+ 		GOROOT_BOOTSTRAP="$(BOOTSTRAP_1_20_BUILD_DIR)" \
++		$(HOST_GO_VARS) \
++	)
++
++	$(call GoCompiler/Host/Make, \
++		GOROOT_BOOTSTRAP="$(BOOTSTRAP_1_23_BUILD_DIR)" \
+ 		$(if $(HOST_GO_ENABLE_PIE),GO_LDFLAGS="-buildmode pie") \
+ 		$(HOST_GO_VARS) \
+ 	)

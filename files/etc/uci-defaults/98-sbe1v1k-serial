@@ -1,0 +1,10 @@
+#!/bin/sh
+# Publish the board serial where the rest of the system expects to find it.
+#
+# /tmp/sysinfo is tmpfs and rebuilt each boot, so this also drops a tiny init
+# hook rather than relying on a one-shot uci-default.
+mkdir -p /tmp/sysinfo
+/usr/libexec/sbe1v1k-vendorinfo 2>/dev/null | while IFS="	" read -r k v; do
+	[ "$k" = serial ] && printf '%s\n' "$v" > /tmp/sysinfo/serial
+done
+exit 0

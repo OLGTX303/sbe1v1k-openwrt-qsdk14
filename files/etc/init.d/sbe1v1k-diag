@@ -1,0 +1,78 @@
+#!/bin/sh /etc/rc.common
+# Print WiFi/LED state to the serial console so it lands in the boot log.
+# logger only reaches syslog, which is not echoed to console, leaving the boot
+# log unable to answer: which LEDs exist, what regdomain is active, and which
+# bands each radio advertises.
+START=99
+
+C=/dev/console
+
+say() { echo "SBE1V1K-DIAG: $*" > $C 2>/dev/null; }
+
+start() {
+	(
+		# let S98/S99 finish and the radios settle
+		sleep 60
+
+		say "----- begin -----"
+
+		say "leds:"
+		if ls /sys/class/leds/ >/dev/null 2>&1; then
+			for l in /sys/class/leds/*; do
+				[ -d "$l" ] || continue
+				say "  $(basename "$l") trig=$(sed -n 's/.*\[\([^]]*\)\].*/\1/p' "$l/trigger" 2>/dev/null) bright=$(cat "$l/brightness" 2>/dev/null) dev=$(cat "$l/device_name" 2>/dev/null) l1000=$(cat "$l/link_1000" 2>/dev/null) l2500=$(cat "$l/link_2500" 2>/dev/null) tx=$(cat "$l/tx" 2>/dev/null)"
+			done
+		else
+			say "  none"
+		fi
+
+		# ath12k is REGULATORY_WIPHY_SELF_MANAGED, so the *global* domain is
+		# always "00" and says nothing. The per-phy block is the real one.
+		say "iw reg get:"
+		iw reg get 2>/dev/null | sed -e "s/^/  /" | while read -r l; do say "$l"; done
+		for d in $(uci show wireless 2>/dev/null | sed -n "s/^wireless\.\([^.=]*\)=wifi-device$/\1/p"); do
+			say "  $d country=$(uci -q get wireless.$d.country) disabled=$(uci -q get wireless.$d.disabled) band=$(uci -q get wireless.$d.band)"
+		done
+		for i in $(uci show wireless 2>/dev/null | sed -n "s/^wireless\.\([^.=]*\)=wifi-iface$/\1/p"); do
+			say "  iface $i ssid=$(uci -q get wireless.$i.ssid) enc=$(uci -q get wireless.$i.encryption) mld=$(uci -q get wireless.$i.mld)"
+		done
+		say "wpad/hostapd procs: $(ps w 2>/dev/null | grep -E "wpad|hostapd" | grep -vc grep); iface: $(iw dev 2>/dev/null | grep -c Interface)"
+		say "ubus hostapd objs: $(ubus list 2>/dev/null | grep -c hostapd)"
+		say "hostapd confs: $(ls /var/run/hostapd*.conf 2>/dev/null | tr "\n" " ")"
+
+		say "phys: $(ls /sys/class/ieee80211/ 2>/dev/null | tr '\n' ' ')"
+		iw phy 2>/dev/null | awk '
+			/^Wiphy/ {phy=$2}
+			/Band [0-9]+:/ {band=$2; sub(":","",band); print "  " phy " band " band}
+		' | while read -r l; do say "$l"; done
+
+		say "wifi-devices: $(uci show wireless 2>/dev/null | sed -n 's/^wireless\.\([^.=]*\)=wifi-device$/\1/p' | tr '\n' ' ')"
+		say "txpower requested vs achieved (regulatory clamps the request):"
+		for d in $(uci show wireless 2>/dev/null | sed -n 's/^wireless\.\([^.=]*\)=wifi-device$/\1/p'); do
+			say "  $d band=$(uci -q get wireless.$d.band) req=$(uci -q get wireless.$d.txpower)dBm punct=$(uci -q get wireless.$d.ru_punct_bitmap)"
+		done
+		say "achieved per link: $(iw dev 2>/dev/null | grep -E 'link [0-9]|txpower|width' | tr '\n' ' ' | sed -e 's/  */ /g')"
+		say "wifi-mlds: $(uci show wireless 2>/dev/null | sed -n 's/^wireless\.\([^.=]*\)=wifi-mld$/\1/p' | tr '\n' ' ')"
+		say "MLD netdevs: $(ls -d /sys/class/net/*mld* 2>/dev/null | xargs -r -n1 basename | tr '\n' ' ')"
+		for i in $(iw dev 2>/dev/null | sed -n 's/^\tInterface \(.*\)/\1/p'); do
+			say "  iface $i: $(iw dev "$i" info 2>/dev/null | tr '\n' ' ' | sed -e 's/  */ /g')"
+		done
+		say "wiphy radios (drives mac80211_get_band_name):"
+		iw phy phy00 info 2>/dev/null | sed -n "/Supported wiphy radios/,\$p" | head -40 \
+			| sed -e "s/^/  /" | while read -r l; do say "$l"; done
+		# netifd/hostapd only log to syslog; mirror the relevant lines to the
+		# console so failures are visible in the boot log.
+		# the actual generated config, so the exact section layout netifd sees
+		# is visible in the boot log
+		say "/etc/config/wireless:"
+		sed -e "s/^/  /" /etc/config/wireless 2>/dev/null | while read -r l; do say "$l"; done
+		say "netifd/hostapd log:"
+		# Do NOT filter NFT lines here. That filter hid the actual root cause of
+		# every wifi failure: hostapd aborting because NETLINK_NETFILTER is absent.
+		logread 2>/dev/null | grep -iE "hostapd|wpa_supp|mac80211|wlan|radio|phy|sae|mld|EHT|wireless|wifi|netifd" \
+			| grep -viE "firewall" | tail -80 | while read -r l; do
+			say "  ${l#*: }"
+		done
+		say "----- end -----"
+	) &
+}

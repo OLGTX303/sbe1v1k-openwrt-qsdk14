@@ -1,0 +1,19 @@
+--- a/package/network/config/firewall4/Makefile
++++ b/package/network/config/firewall4/Makefile
+@@ -21,9 +21,14 @@
+   SECTION:=net
+   CATEGORY:=Base system
+   TITLE:=OpenWrt 4th gen firewall
++# QSDK ships no kernel-module packages at all (package/kernel/linux/modules
++# does not exist - every definition sits in modules.disabled), so the
++# kmod-nft-* packages this normally depends on cannot be built. The
++# equivalent symbols are compiled into the kernel instead
++# (CONFIG_NF_TABLES/NF_NAT/NFT_FIB/... =y in target config-6.6), so the
++# dependencies are dropped rather than satisfied.
++  # nft kernel support is builtin on this target - see note above
+   DEPENDS:= \
+-	+kmod-nft-core +kmod-nft-fib +kmod-nft-offload \
+-	+kmod-nft-nat \
+ 	+nftables-json \
+ 	+ucode +ucode-mod-fs +ucode-mod-ubus +ucode-mod-uci
+   EXTRA_DEPENDS:=ucode (>=2022.03.22)

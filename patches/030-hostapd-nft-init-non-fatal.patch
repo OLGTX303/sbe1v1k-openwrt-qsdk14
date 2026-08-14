@@ -1,0 +1,28 @@
+--- a/hostapd/main.c
++++ b/hostapd/main.c
+@@ -1081,8 +1081,23 @@
+ 
+ 	/* Initialize NFT netlink socket */
+ 	if (nft_init() < 0) {
+-		wpa_printf(MSG_ERROR, "Failed to initialize NFT");
+-		goto out;
++		/*
++		 * NETLINK_NETFILTER does not exist when the kernel is built
++		 * without netfilter (CONFIG_NETFILTER unset), which is the case
++		 * on this target, so nft_init() fails with EPROTONOSUPPORT.
++		 *
++		 * NFT is only used by the optional MSCS/SCS QoS stream
++		 * classification path, and hostapd_config_nft_table()/_chain()/
++		 * _rule() all return early when NFT is uninitialised, so running
++		 * without it is already a supported state.
++		 *
++		 * Aborting here made hostapd exit before registering its ubus
++		 * object: netifd's "config_set" then timed out and reported
++		 * "Not found", every radio failed with HOSTAPD_START_FAILED, and
++		 * procd respawned hostapd about once a second.
++		 */
++		wpa_printf(MSG_WARNING,
++			   "NFT unavailable, continuing without SCS/MSCS nft offload");
+ 	}
+ 
+ 	eloop_register_timeout(HOSTAPD_CLEANUP_INTERVAL, 0,

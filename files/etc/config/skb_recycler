@@ -1,0 +1,4 @@
+config skb 'skb'
+	option max_skbs '1024'
+	option max_spare_skbs '256'
+	option skb_recycler_enable '1'

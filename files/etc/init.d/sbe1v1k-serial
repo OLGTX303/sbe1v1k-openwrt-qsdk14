@@ -1,0 +1,11 @@
+#!/bin/sh /etc/rc.common
+# Populate /tmp/sysinfo/serial on every boot (tmpfs is empty at start), so
+# "cat /tmp/sysinfo/serial" works from the CLI the same way board_name does.
+START=11
+
+start() {
+	mkdir -p /tmp/sysinfo
+	/usr/libexec/sbe1v1k-vendorinfo 2>/dev/null | while IFS="	" read -r k v; do
+		[ "$k" = serial ] && printf '%s\n' "$v" > /tmp/sysinfo/serial
+	done
+}

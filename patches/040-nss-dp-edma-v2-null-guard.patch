@@ -1,0 +1,19 @@
+--- a/hal/dp_ops/edma_dp/edma_v2/edma.c
++++ b/hal/dp_ops/edma_dp/edma_v2/edma.c
+@@ -2329,6 +2329,16 @@
+ 	for (i = 0; i < NSS_DP_HAL_MAX_PORTS; i++) {
+ 		dp_priv = dp_global_ctx.nss_dp[i];
+ 
++		/*
++		 * The port array is indexed by (macid - 1) and is only sparsely
++		 * populated on boards that do not wire up every GMAC, so entries
++		 * for absent ports stay NULL. Every other walker of this array
++		 * already skips them; this one did not, and dereferencing a hole
++		 * here panics during hang recovery.
++		 */
++		if (!dp_priv)
++			continue;
++
+ 		edma_cfg_tx_napi_add(edma_gbl_ctx, dp_priv->netdev, dp_priv->macid);
+ 
+ 		if (!edma_gbl_ctx->napi_added) {

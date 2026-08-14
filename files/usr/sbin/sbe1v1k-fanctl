@@ -1,0 +1,220 @@
+#!/bin/sh
+# SBE1V1K PWM fan curve daemon.
+#
+# Reads the SoC temperature from a thermal zone and drives the pwm-fan hwmon
+# PWM from a user-defined curve in /etc/config/fancontrol.
+#
+# Safety model: the device-tree thermal zone and its cooling-map stay armed the
+# whole time, so the kernel still forces the fan up on its own trip points if
+# this daemon stops, hangs or is killed. On top of that the daemon itself goes
+# to full speed if the temperature reaches critical_temp or if the temperature
+# cannot be read at all - failing to maximum cooling, never to minimum.
+
+. /lib/functions.sh
+
+NAME=sbe1v1k-fanctl
+
+log() { logger -t "$NAME" "$*"; }
+
+PWM_PATH=
+TEMP_PATH=
+
+find_pwm() {
+	local h
+	for h in /sys/class/hwmon/hwmon*; do
+		[ -r "$h/name" ] || continue
+		if [ "$(cat "$h/name" 2>/dev/null)" = "pwmfan" ] && [ -w "$h/pwm1" ]; then
+			PWM_PATH="$h/pwm1"
+			return 0
+		fi
+	done
+	return 1
+}
+
+find_zone() {
+	local want="$1" z
+	for z in /sys/class/thermal/thermal_zone*; do
+		[ -r "$z/type" ] || continue
+		if [ "$(cat "$z/type" 2>/dev/null)" = "$want" ]; then
+			TEMP_PATH="$z/temp"
+			return 0
+		fi
+	done
+	# Fall back to the first readable zone rather than running blind.
+	for z in /sys/class/thermal/thermal_zone*; do
+		if [ -r "$z/temp" ]; then
+			TEMP_PATH="$z/temp"
+			log "zone '$want' not found, using $(cat "$z/type" 2>/dev/null)"
+			return 0
+		fi
+	done
+	return 1
+}
+
+# Curve points, parallel lists sorted by temperature.
+POINT_T=
+POINT_P=
+
+load_point() {
+	local cfg="$1" t p
+	config_get t "$cfg" temp
+	config_get p "$cfg" pwm
+	[ -n "$t" ] && [ -n "$p" ] || return 0
+	POINT_T="$POINT_T $t"
+	POINT_P="$POINT_P $p"
+}
+
+sort_points() {
+	local sorted i t p n=0
+	sorted=$(
+		set -- $POINT_T
+		i=1
+		for t in "$@"; do
+			p=$(echo $POINT_P | cut -d' ' -f$i)
+			echo "$t $p"
+			i=$((i + 1))
+		done | sort -n
+	)
+	POINT_T=; POINT_P=
+	while read -r t p; do
+		[ -n "$t" ] || continue
+		POINT_T="$POINT_T $t"
+		POINT_P="$POINT_P $p"
+		n=$((n + 1))
+	done <<-EOF
+	$sorted
+	EOF
+	return 0
+}
+
+nth() { echo $1 | cut -d' ' -f"$2"; }
+
+# Interpolate between the two bracketing curve points according to CURVE_TYPE.
+#
+#   linear   straight line between the points
+#   stepped  hold the lower point's speed until the next point is reached
+#   smooth   smoothstep, w = u^2 * (3 - 2u)
+#
+# "smooth" is deliberately smoothstep rather than a spline: it is monotonic
+# (a spline can overshoot below the previous point and briefly slow the fan
+# down as the temperature rises) and it is cheap enough to evaluate here with
+# integer maths, so the web UI can draw exactly the same curve the daemon runs.
+pwm_for_temp() {
+	local temp="$1" i=1 n t p pt pp u w
+	set -- $POINT_T
+	n=$#
+	[ "$n" -gt 0 ] || { echo "$MAX_PWM"; return; }
+
+	# below the first point
+	t=$(nth "$POINT_T" 1)
+	if [ "$temp" -lt "$t" ]; then
+		echo "$MIN_PWM"
+		return
+	fi
+
+	while [ "$i" -le "$n" ]; do
+		t=$(nth "$POINT_T" "$i")
+		p=$(nth "$POINT_P" "$i")
+		if [ "$temp" -lt "$t" ]; then
+			if [ "$t" -eq "$pt" ]; then
+				echo "$p"
+				return
+			fi
+			case "$CURVE_TYPE" in
+			stepped)
+				echo "$pp"
+				;;
+			smooth)
+				# u scaled by 1000; w = u^2 (3 - 2u), also scaled by 1000
+				u=$(( (temp - pt) * 1000 / (t - pt) ))
+				w=$(( u * u / 1000 * (3000 - 2 * u) / 1000 ))
+				echo $(( pp + (p - pp) * w / 1000 ))
+				;;
+			*)
+				echo $(( pp + (temp - pt) * (p - pp) / (t - pt) ))
+				;;
+			esac
+			return
+		fi
+		pt="$t"; pp="$p"
+		i=$((i + 1))
+	done
+	# at or above the last point
+	echo "$pp"
+}
+
+clamp() {
+	local v="$1"
+	[ "$v" -lt "$MIN_PWM" ] && v="$MIN_PWM"
+	[ "$v" -gt "$MAX_PWM" ] && v="$MAX_PWM"
+	echo "$v"
+}
+
+set_pwm() {
+	echo "$1" > "$PWM_PATH" 2>/dev/null
+}
+
+full_speed() {
+	set_pwm "${MAX_PWM:-255}"
+}
+
+# Fail to maximum cooling on any unexpected exit.
+trap 'full_speed; exit 0' INT TERM HUP
+
+config_load fancontrol
+config_get ENABLED settings enabled 1
+config_get MODE settings mode auto
+config_get POLL settings poll 5
+config_get HYST settings hysteresis 3
+config_get MIN_PWM settings min_pwm 36
+config_get MAX_PWM settings max_pwm 255
+config_get CRIT settings critical_temp 95
+config_get ZONE settings zone top-glue-thermal
+config_get CURVE_TYPE settings curve_type linear
+
+[ "$ENABLED" = 1 ] || { log "disabled by config"; exit 0; }
+[ "$MODE" = curve ] || { log "mode=$MODE, leaving the fan to the kernel thermal zone"; exit 0; }
+
+find_pwm || { log "no pwm-fan hwmon found - leaving fan to the kernel"; exit 0; }
+find_zone "$ZONE" || { log "no readable thermal zone - leaving fan to the kernel"; exit 0; }
+
+config_foreach load_point point
+sort_points
+[ -n "$POINT_T" ] || { log "no curve points configured - leaving fan to the kernel"; exit 0; }
+
+log "curve mode ($CURVE_TYPE): pwm=$PWM_PATH temp=$TEMP_PATH points=[$POINT_T ]->[$POINT_P ] poll=${POLL}s"
+
+cur=-1
+last_temp=0
+while :; do
+	raw=$(cat "$TEMP_PATH" 2>/dev/null)
+	case "$raw" in
+	''|*[!0-9-]*)
+		# Unreadable temperature: assume the worst.
+		log "temperature unreadable, forcing full speed"
+		full_speed
+		cur=$MAX_PWM
+		sleep "$POLL"
+		continue
+		;;
+	esac
+
+	temp=$((raw / 1000))
+
+	if [ "$temp" -ge "$CRIT" ]; then
+		target=$MAX_PWM
+	else
+		target=$(clamp "$(pwm_for_temp "$temp")")
+	fi
+
+	if [ "$cur" -lt 0 ] || [ "$target" -gt "$cur" ]; then
+		# Always ramp up immediately.
+		set_pwm "$target"; cur="$target"; last_temp="$temp"
+	elif [ "$target" -lt "$cur" ] && [ $((last_temp - temp)) -ge "$HYST" ]; then
+		# Only ramp down once the temperature has genuinely fallen, so the
+		# fan does not oscillate around a curve point.
+		set_pwm "$target"; cur="$target"; last_temp="$temp"
+	fi
+
+	sleep "$POLL"
+done

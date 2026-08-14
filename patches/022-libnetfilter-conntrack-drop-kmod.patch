@@ -1,0 +1,16 @@
+--- a/package/libs/libnetfilter-conntrack/Makefile
++++ b/package/libs/libnetfilter-conntrack/Makefile
+@@ -28,7 +28,12 @@
+ define Package/libnetfilter-conntrack
+   SECTION:=libs
+   CATEGORY:=Libraries
+-  DEPENDS:=+libnfnetlink +kmod-nf-conntrack-netlink +libmnl
++# QSDK ships no kernel-module packages (package/kernel/linux/modules does not
++# exist - every definition sits in modules.disabled), so these kmod-* packages
++# cannot be built. The equivalent symbols are compiled into the kernel instead
++# (see target/linux/feeds/ipq95xx/config-6.6), so the dependencies are dropped
++# rather than satisfied.
++  DEPENDS:=+libnfnetlink +libmnl   # CONFIG_NF_CT_NETLINK=y
+   TITLE:=API to the in-kernel connection tracking state table
+   URL:=http://www.netfilter.org/projects/libnetfilter_conntrack/
+   ABI_VERSION:=3

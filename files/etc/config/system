@@ -1,0 +1,35 @@
+config system
+	option hostname 'SBE1V1K'
+	option timezone 'UTC'
+	option ttylogin '0'
+	option log_size '64'
+	option urandom_seed '0'
+
+# eth2 (2.5G, QCA8081) LEDs are driven by Linux via the netdev trigger - this
+# is the arrangement that behaved correctly on hardware, so it is what the port
+# uses. The DTS declares the two LED classdevs; the kernel fixes to
+# of_phy_led() (honour "default-state") and qca808x_led_parse_netdev() (map
+# TRIGGER_NETDEV_LINK onto the per-speed bits) are what make "link" gate on
+# carrier instead of being silently dropped.
+#
+# The other three ports are NOT here: the QCA8075 pair has no DTS led node and
+# the RTL8261N driver implements no LED ops at all, so those are programmed
+# from vendor registers by /etc/init.d/eth-leds, which skips PHY 0x1c to avoid
+# fighting the trigger below.
+#
+# The blue/red/green chassis LEDs stay configurable in LuCI under
+# System -> LED Configuration.
+
+config led
+	option name 'lan_green'
+	option sysfs '90000.mdio-1:1c:green:lan'
+	option trigger 'netdev'
+	option dev 'eth2'
+	option mode 'link tx rx'
+
+config led
+	option name 'lan_yellow'
+	option sysfs '90000.mdio-1:1c:yellow:lan'
+	option trigger 'netdev'
+	option dev 'eth2'
+	option mode 'tx rx'

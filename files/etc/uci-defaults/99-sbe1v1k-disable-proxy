@@ -1,0 +1,24 @@
+#!/bin/sh
+# SBE1V1K: ship the proxy stacks installed but switched off.
+#
+# The passwall2 package enables itself in its postinst, so the image comes out
+# with S99passwall2 / S99passwall2_server rc.d links and would start proxying at
+# first boot. That is not wanted here - these are preinstalled for convenience,
+# not turned on by default - so the links are removed once, early, before the
+# S99 services would run.
+#
+# uci-defaults scripts execute from /etc/init.d/boot (START=10) via
+# uci_apply_defaults, well ahead of S99, and are deleted after a successful run,
+# so this only ever sets the initial state. Enabling either service later with
+# "/etc/init.d/<name> enable" sticks.
+#
+# ShellCrash needs nothing here: it is unpacked into /etc/ShellCrash with no
+# init script at all until its own init.sh is run.
+
+for svc in passwall2 passwall2_server; do
+	[ -x "/etc/init.d/$svc" ] || continue
+	"/etc/init.d/$svc" disable 2>/dev/null
+	"/etc/init.d/$svc" stop 2>/dev/null
+done
+
+exit 0

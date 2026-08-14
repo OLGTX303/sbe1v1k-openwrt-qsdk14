@@ -1,0 +1,49 @@
+### SBE1V1K PWM fan control
+#
+# mode 'auto'  - the kernel thermal zone drives the fan from the trip points and
+#                cooling-levels in the device tree. Nothing in userspace touches
+#                the PWM. This is the safe default.
+# mode 'curve' - the daemon below reads the SoC temperature and drives the PWM
+#                from the 'point' sections. The kernel thermal zone stays armed
+#                underneath as a safety net, so an overheating board still gets
+#                full cooling even if this daemon dies.
+#
+# The default curve deliberately mirrors the device-tree trip points
+# (40/50/65/80 degC -> 36/72/128/255 PWM) so the two never disagree.
+
+config fancontrol 'settings'
+	option enabled '1'
+	option mode 'auto'
+	# seconds between temperature samples
+	option poll '5'
+	# only drop the fan speed once the temperature has fallen this many
+	# degrees, so it does not oscillate around a curve point
+	option hysteresis '3'
+	# PWM floor/ceiling, 0-255. min_pwm 0 stops the fan completely; the
+	# stock cooling-levels start at 36, which is the lowest speed this fan
+	# reliably spins up at.
+	option min_pwm '36'
+	option max_pwm '255'
+	# above this temperature the daemon ignores the curve and goes to
+	# max_pwm. It also does this if the temperature cannot be read at all.
+	option critical_temp '95'
+	# thermal zone to follow; matches /sys/class/thermal/thermal_zone*/type
+	option zone 'top-glue-thermal'
+	# how the curve is interpolated between points: linear | smooth | stepped
+	option curve_type 'linear'
+
+config point
+	option temp '40'
+	option pwm '36'
+
+config point
+	option temp '50'
+	option pwm '72'
+
+config point
+	option temp '65'
+	option pwm '128'
+
+config point
+	option temp '80'
+	option pwm '255'

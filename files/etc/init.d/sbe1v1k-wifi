@@ -1,0 +1,403 @@
+#!/bin/sh /etc/rc.common
+# SBE1V1K wireless defaults.
+#
+# Default (MLO): one SSID, "SBE1V1K", as a single MLD spanning all
+# three links of the wiphy (phy00: 2.4 / 5 / 6 GHz). Legacy clients are not
+# excluded - a non-MLO station simply associates to one link of the MLD - so
+# separate per-band SSIDs are not needed alongside it.
+#
+# Fallback: if the MLD does not come up, the script rewrites the config to
+# per-band SSIDs (-2G / -5G / -6G) and restarts, so the device is never left
+# without working WiFi. Set SBE1V1K_MLO=0 to skip MLO entirely.
+#
+# Notes learned from this board:
+#  * OpenWrt's own "wifi config" runs first and creates the radios with
+#    disabled=1, so these settings must be applied unconditionally - guarding on
+#    "no wifi-device yet" meant they never ran and hostapd never started.
+#  * 6 GHz requires WPA3-SAE with PMF mandatory; WPA2 or an open AP is rejected
+#    and the band silently disappears. Because a 6 GHz link is part of the MLD
+#    and every link must share one AKM, the whole MLD is sae/ieee80211w=2 -
+#    "sae-mixed" cannot be used for MLO.
+#  * MLO needs an EHT htmode on every participating radio, and a wifi-mld
+#    section that each member wifi-iface points at via "option mld".
+#  * ath12k is REGULATORY_WIPHY_SELF_MANAGED, so "iw reg set" does nothing and
+#    the global domain always reads "00"; the country reaches the radios only
+#    via hostapd, which is why it is set on each wifi-device below.
+START=99
+
+EXPECTED_RADIOS=1
+SETTLE=8
+MAX_WAIT=240
+
+SSID_BASE="${SBE1V1K_SSID:-SBE1V1K}"
+# Set a real key before flashing, or export SBE1V1K_KEY.
+WIFI_KEY="${SBE1V1K_KEY:-ChangeMeBeforeFlashing}"
+# Board default comes from board.json (ucidef_set_country in board.d/01_network)
+# so the country lives in one place. Note "iw reg set" is useless here: ath12k
+# registers the wiphy as REGULATORY_WIPHY_SELF_MANAGED, so user regulatory hints
+# are ignored and the domain comes from the firmware/BDF over WMI. The global
+# domain therefore always reads "00" - that is not a fault. The country still
+# has to reach hostapd, which is what setting it on each wifi-device does.
+COUNTRY="${SBE1V1K_COUNTRY:-$(jsonfilter -i /etc/board.json -e '@.wlan.defaults.country' 2>/dev/null)}"
+COUNTRY="${COUNTRY:-US}"
+MLD_NAME=mld0
+
+# Channel widths. 6 GHz 320 MHz is unconditional here - the phy0 regulatory
+# rows allow (5925 - 7125 @ 320) under LPI with no DFS.
+#
+# 5 GHz 160 MHz is NOT free on this regdomain: the only >=160 MHz block is
+# (5490 - 5730 @ 240) which is DFS, and a 160 MHz channel at ch36 spans
+# 5170-5330, crossing the (5250 - 5330 @ 80) DFS row. So EHT160 always pulls in
+# DFS and a Channel Availability Check before the AP may beacon - roughly 60 s
+# on ch36 (ch100-128 would be worse: the 5600-5650 weather-radar subband needs
+# 600 s, which is why the channel is left at 36).
+#
+# Because that can fail or stall, the widths are tried in order and fall back
+# rather than costing a working MLD - see start().
+HTMODE_5G_WIDE="${SBE1V1K_HT5:-EHT160}"
+HTMODE_6G_WIDE="${SBE1V1K_HT6:-EHT320}"
+HTMODE_5G_SAFE=EHT80
+HTMODE_6G_SAFE=EHT80
+
+# CAC on a DFS channel blocks beaconing for ~60 s, so the wide attempt needs a
+# longer window than the plain one.
+WAIT_WIDE=45
+WAIT_NORMAL=20
+
+# Requested TX power in dBm. This is a *request*: cfg80211 clamps it to the
+# regulatory maximum for the band and channel, so asking for 30 simply means
+# "use as much as this regdomain allows" rather than forcing 30 everywhere.
+# From the phy0 (self-managed, US) rows on this board the real ceilings are:
+#   2.4 GHz  (2402-2472)  30 dBm
+#   5 GHz    (5170-5250)  30 dBm   non-DFS
+#            (5250-5330)  24 dBm   DFS  <- an EHT160 ch36 spans into this
+#            (5490-5730)  24 dBm   DFS
+#            (5735-5855)  30 dBm   non-DFS
+#   6 GHz    (5925-7125)  30 dBm   LPI, but PSD-capped at 5 dBm/MHz, so the
+#                                  usable power scales with width:
+#                                  80 MHz ~24, 160 MHz ~27, 320 MHz ~30 dBm
+#
+# Note the regulatory figure is total EIRP for the radio, not per antenna
+# chain - a 4x4 radio does not get a higher ceiling than a 2x2 one, it splits
+# the same EIRP budget across more chains. Nothing here bypasses regulatory
+# enforcement; the driver will still refuse anything above the limit.
+TXPOWER="${SBE1V1K_TXPOWER:-30}"
+
+# 802.11be has no 240 MHz channel width - the valid set is EHT20/40/80/160/320.
+# "240 MHz" is 320 MHz with one 80 MHz subchannel punctured out, expressed as a
+# preamble-puncturing bitmap of the 16 20 MHz subchannels in the 320 MHz block
+# (hostapd "punct_bitmap"). Because that is strictly *less* spectrum than plain
+# EHT320 it is off by default; it is useful only to keep a 320-wide channel when
+# part of the block is unusable.
+#
+# For the default 6 GHz primary (ch49) the block is 5955-6275 and ch49 is
+# subchannel index 12, so puncturing the bottom 80 MHz (indices 0-3) gives
+# 240 MHz without touching the primary:
+#   SBE1V1K_PUNCT6=15    # 0b0000000000001111
+SBE1V1K_PUNCT6="${SBE1V1K_PUNCT6:-0}"
+
+say() { logger -t sbe1v1k-wifi "$1"; echo "SBE1V1K-WIFI: $1" > /dev/console 2>/dev/null; }
+
+phy_count() { ls -d /sys/class/ieee80211/phy* 2>/dev/null | wc -l; }
+
+htmode_for() {
+	case "$1" in
+	2g) echo EHT40 ;;
+	5g) echo EHT160 ;;
+	6g) echo EHT320 ;;
+	*)  echo EHT80 ;;
+	esac
+}
+
+suffix_for() {
+	case "$1" in
+	2g) echo 2G ;;
+	5g) echo 5G ;;
+	6g) echo 6G ;;
+	*)  echo X ;;
+	esac
+}
+
+# Apply radio-level settings. Shared by both the MLO and per-band paths.
+apply_radio_defaults() {
+	local dev band
+
+	for dev in $(uci show wireless 2>/dev/null | sed -n "s/^wireless\.\([^.=]*\)=wifi-device$/\1/p"); do
+		band=$(uci -q get wireless."$dev".band)
+		uci -q set wireless."$dev".disabled='0'
+		uci -q set wireless."$dev".country="$COUNTRY"
+		uci -q set wireless."$dev".txpower="$TXPOWER"
+		# Retiring the 1-11 Mbit 802.11b rates makes 2.4 GHz a less
+		# attractive landing spot for legacy clients and stops one slow
+		# station throttling the whole band.
+		[ "$band" = 2g ] && uci -q set wireless."$dev".legacy_rates='0'
+		# Puncturing only applies to the 320 MHz-capable 6 GHz radio.
+		if [ "$band" = 6g ] && [ "$SBE1V1K_PUNCT6" -gt 0 ] 2>/dev/null; then
+			uci -q set wireless."$dev".ru_punct_bitmap="$SBE1V1K_PUNCT6"
+		else
+			uci -q delete wireless."$dev".ru_punct_bitmap
+		fi
+		say "radio $dev band=$band chan=$(uci -q get wireless.$dev.channel) ht=$(uci -q get wireless.$dev.htmode) txpower=${TXPOWER}dBm(req) punct=$(uci -q get wireless.$dev.ru_punct_bitmap)"
+	done
+}
+
+# Set per-band channel width. 2.4 GHz is left alone - the regdomain marks it
+# NO-80MHZ/NO-160MHZ/NO-320MHZ and 40 MHz there is mostly self-interference.
+apply_htmodes() {
+	local ht5=$1 ht6=$2 dev band
+
+	for dev in $(uci show wireless 2>/dev/null | sed -n "s/^wireless\.\([^.=]*\)=wifi-device$/\1/p"); do
+		band=$(uci -q get wireless."$dev".band)
+		case "$band" in
+		5g) uci -q set wireless."$dev".htmode="$ht5" ;;
+		6g) uci -q set wireless."$dev".htmode="$ht6" ;;
+		*)  continue ;;
+		esac
+		say "radio $dev ($band) htmode=$(uci -q get wireless.$dev.htmode)"
+	done
+	uci -q commit wireless
+}
+
+# Every link of an MLD must use the same AKM, and a 6 GHz link mandates
+# WPA3-SAE with PMF required - so the whole MLD is sae/ieee80211w=2. Mixed
+# WPA2/WPA3 ("sae-mixed") is not usable here.
+mlo_enable() {
+	local dev band iface members=0
+
+	# The MLD section carries the identity; mac80211_update_mld_configs()
+	# copies ssid/encryption/key from here into each member wifi-iface at
+	# netifd driver-script load time. Do not set mld_macaddr - mac80211.uc
+	# deletes that key, and the driver derives the MLD address itself.
+	uci -q set wireless."$MLD_NAME"=wifi-mld
+	uci -q set wireless."$MLD_NAME".ssid="$SSID_BASE"
+	uci -q set wireless."$MLD_NAME".encryption='sae'
+	uci -q set wireless."$MLD_NAME".key="$WIFI_KEY"
+
+	# Each link needs a distinct MLD link id. mac80211.sh only emits
+	# "mld_link_id=<radio>" when the wifi-device sets enable_link_id, and the
+	# radio index (0/1/2) is exactly the link id we want. Without this no
+	# link id reaches hostapd at all.
+	for dev in $(uci show wireless 2>/dev/null | sed -n "s/^wireless\.\([^.=]*\)=wifi-device$/\1/p"); do
+		uci -q set wireless."$dev".enable_link_id='1'
+	done
+
+	for iface in $(uci show wireless 2>/dev/null | sed -n "s/^wireless\.\([^.=]*\)=wifi-iface$/\1/p"); do
+		dev=$(uci -q get wireless."$iface".device)
+		band=$(uci -q get wireless."$dev".band)
+
+		# A link only joins the MLD if its radio is in an EHT htmode;
+		# mac80211_update_mld_configs() skips non-EHT members anyway.
+		case "$(uci -q get wireless.$dev.htmode)" in
+		EHT*|UHR*) ;;
+		*)
+			say "iface $iface on $dev ($band) not EHT - excluded from MLD"
+			uci -q delete wireless."$iface".mld
+			continue
+			;;
+		esac
+
+		uci -q set wireless."$iface".disabled='0'
+		uci -q set wireless."$iface".network='lan'
+		uci -q set wireless."$iface".mode='ap'
+		uci -q set wireless."$iface".ssid="$SSID_BASE"
+		uci -q set wireless."$iface".key="$WIFI_KEY"
+		uci -q set wireless."$iface".encryption='sae'
+		uci -q set wireless."$iface".ieee80211w='2'
+		uci -q set wireless."$iface".mld="$MLD_NAME"
+
+		# Band steering for clients that are NOT MLO-capable.
+		#
+		# An MLD advertises one SSID across all three links. A Wi-Fi 7
+		# client associates to the MLD and uses every link, but a Wi-Fi 6
+		# or older client can only pick a single link - and left alone it
+		# picks whichever it heard loudest during the scan, which is
+		# almost always 2.4 GHz. Nothing in MLO steers it off again.
+		#
+		# 802.11k gives such clients a neighbour report so they know the
+		# 5/6 GHz links exist at all, 802.11v BSS Transition lets the AP
+		# ask them to move, and MBO (Agile Multiband) is the profile
+		# built specifically for cross-band steering. usteer does the
+		# actual deciding; these flags are what make a client steerable.
+		uci -q set wireless."$iface".ieee80211k='1'
+		uci -q set wireless."$iface".rrm_neighbor_report='1'
+		uci -q set wireless."$iface".rrm_beacon_report='1'
+		uci -q set wireless."$iface".bss_transition='1'
+		uci -q set wireless."$iface".mbo='1'
+		members=$((members + 1))
+		say "iface $iface on $dev ($band) -> MLD $MLD_NAME ssid=$SSID_BASE"
+	done
+
+	if [ "$members" -lt 2 ]; then
+		# A one-link MLD is pointless; fall back rather than ship it.
+		say "only $members EHT link(s) - MLO not viable"
+		return 1
+	fi
+
+	MLD_MEMBERS=$members
+	say "MLO: $members links in $MLD_NAME"
+	uci -q commit wireless
+	return 0
+}
+
+# Per-band SSIDs, no MLD. This is the fallback that guarantees the device is
+# never left without working WiFi if the MLD does not come up.
+mlo_disable() {
+	local dev band iface
+
+	for iface in $(uci show wireless 2>/dev/null | sed -n "s/^wireless\.\([^.=]*\)=wifi-iface$/\1/p"); do
+		dev=$(uci -q get wireless."$iface".device)
+		band=$(uci -q get wireless."$dev".band)
+		uci -q delete wireless."$iface".mld
+		uci -q set wireless."$iface".disabled='0'
+		uci -q set wireless."$iface".network='lan'
+		uci -q set wireless."$iface".mode='ap'
+		uci -q set wireless."$iface".ssid="${SSID_BASE}-$(suffix_for "$band")"
+		uci -q set wireless."$iface".key="$WIFI_KEY"
+		if [ "$band" = 6g ]; then
+			uci -q set wireless."$iface".encryption='sae'
+			uci -q set wireless."$iface".ieee80211w='2'
+		else
+			uci -q set wireless."$iface".encryption='sae-mixed'
+			uci -q set wireless."$iface".ieee80211w='1'
+		fi
+		say "iface $iface on $dev ($band): ${SSID_BASE}-$(suffix_for "$band")"
+	done
+
+	for dev in $(uci show wireless 2>/dev/null | sed -n "s/^wireless\.\([^.=]*\)=wifi-device$/\1/p"); do
+		uci -q delete wireless."$dev".enable_link_id
+	done
+
+	# Keep a deliberate "disabled=1" override; only drop the section when it
+	# is the automatic fallback removing its own MLD.
+	if [ "$(uci -q get wireless.$MLD_NAME.disabled)" = 1 ]; then
+		:
+	else
+		uci -q delete wireless."$MLD_NAME" 2>/dev/null
+	fi
+	uci -q commit wireless
+}
+
+iface_count() { iw dev 2>/dev/null | grep -c Interface; }
+
+# Count AP interfaces that actually belong to an MLD. On this stack every link
+# of the MLD shares one netdev (phy00-mld0), and hostapd reports the MLD via
+# its ubus status, so presence of the MLD netdev plus a running hostapd is the
+# signal that MLO is genuinely up - not just that "some interface exists".
+mld_up() {
+	local ifname phy links
+	ifname=$(uci -q get wireless."$MLD_NAME".ifname)
+	if [ -z "$ifname" ]; then
+		# mac80211.sh names the shared MLD netdev "<phy>-<mld>"; derive the
+		# phy rather than assuming phy00.
+		phy=$(ls -d /sys/class/ieee80211/phy* 2>/dev/null | head -1)
+		phy=${phy##*/}
+		[ -n "$phy" ] || return 1
+		ifname="$phy-$MLD_NAME"
+	fi
+	[ -d "/sys/class/net/$ifname" ] || return 1
+	[ "$(iface_count)" -gt 0 ] || return 1
+
+	# The netdev existing is not proof every link joined. If a link fails
+	# (e.g. 5 GHz never finishes its DFS CAC at EHT160) the MLD still comes
+	# up with fewer links, and without this check we would report success
+	# while silently having lost a band.
+	# Called in a polling loop - stay quiet, the caller reports the outcome.
+	links=$(iw dev "$ifname" info 2>/dev/null | grep -c "^[[:space:]]*link [0-9]")
+	[ "$links" -ge "${MLD_MEMBERS:-2}" ] || return 1
+	return 0
+}
+
+mld_link_count() {
+	local ifname phy
+	ifname=$(uci -q get wireless."$MLD_NAME".ifname)
+	if [ -z "$ifname" ]; then
+		phy=$(ls -d /sys/class/ieee80211/phy* 2>/dev/null | head -1)
+		phy=${phy##*/}
+		ifname="$phy-$MLD_NAME"
+	fi
+	iw dev "$ifname" info 2>/dev/null | grep -c "^[[:space:]]*link [0-9]"
+}
+
+wait_for_wifi() {
+	local want_mld=$1 limit=${2:-$WAIT_NORMAL} n i=0
+	while [ $i -lt "$limit" ]; do
+		n=$(iface_count)
+		if [ "$n" -gt 0 ]; then
+			if [ "$want_mld" = 1 ]; then
+				mld_up && { say "MLO up ($n interfaces, mld=$MLD_NAME)"; return 0; }
+			else
+				say "wifi up ($n interfaces)"
+				return 0
+			fi
+		fi
+		sleep 2
+		i=$((i + 1))
+	done
+	return 1
+}
+
+start() {
+	(
+		waited=0 last=0 quiet=0
+		while [ "$waited" -lt "$MAX_WAIT" ]; do
+			now=$(phy_count)
+			[ "$now" -ge "$EXPECTED_RADIOS" ] && break
+			if [ "$now" -gt 0 ] && [ "$now" -eq "$last" ]; then
+				quiet=$((quiet + 2))
+				[ "$quiet" -ge "$SETTLE" ] && break
+			else
+				quiet=0
+			fi
+			last=$now
+			sleep 2
+			waited=$((waited + 2))
+		done
+
+		[ "$(phy_count)" -gt 0 ] || { say "no radios found after ${waited}s"; exit 0; }
+
+		uci show wireless 2>/dev/null | grep -q '=wifi-device' || wifi config >/dev/null 2>&1
+		apply_radio_defaults
+
+		# MLO is opt-out so a bad MLD can be disabled without a reflash.
+		# A user override persists across reboots because mlo_enable() is
+		# skipped entirely rather than recreating the section:
+		#   uci set wireless.$MLD_NAME.disabled=1; uci commit wireless
+		# SBE1V1K_MLO=0 in the environment does the same for one boot.
+		mlo_wanted=${SBE1V1K_MLO:-1}
+		[ "$(uci -q get wireless.$MLD_NAME.disabled)" = 1 ] && mlo_wanted=0
+
+		if [ "$mlo_wanted" = 1 ] && mlo_enable; then
+			# Attempt 1: widest usable channels. 5 GHz EHT160 needs a
+			# DFS CAC here, hence the longer wait.
+			apply_htmodes "$HTMODE_5G_WIDE" "$HTMODE_6G_WIDE"
+			# A structural change (new wifi-mld section, shared ifname
+			# across links) needs a full restart; "wifi reload" leaves
+			# the old per-link netdevs in place.
+			wifi >/dev/null 2>&1 || true
+			if wait_for_wifi 1 "$WAIT_WIDE"; then
+				say "ssid=$SSID_BASE country=$COUNTRY mode=MLO ht=$HTMODE_5G_WIDE/$HTMODE_6G_WIDE"
+				exit 0
+			fi
+
+			# Attempt 2: same MLD, conservative widths. A DFS CAC
+			# failure or an unusable 320 MHz block must not cost the
+			# MLD itself, which is the part that was hard to get up.
+			say "MLD not up at $HTMODE_5G_WIDE/$HTMODE_6G_WIDE ($(mld_link_count)/${MLD_MEMBERS:-3} links) - retrying at $HTMODE_5G_SAFE/$HTMODE_6G_SAFE"
+			apply_htmodes "$HTMODE_5G_SAFE" "$HTMODE_6G_SAFE"
+			wifi >/dev/null 2>&1 || true
+			if wait_for_wifi 1 "$WAIT_NORMAL"; then
+				say "ssid=$SSID_BASE country=$COUNTRY mode=MLO ht=$HTMODE_5G_SAFE/$HTMODE_6G_SAFE"
+				exit 0
+			fi
+
+			say "MLD did not come up - falling back to per-band SSIDs"
+		fi
+
+		# Attempt 3: no MLD, conservative widths.
+		apply_htmodes "$HTMODE_5G_SAFE" "$HTMODE_6G_SAFE"
+		mlo_disable
+		wifi >/dev/null 2>&1 || true
+		wait_for_wifi 0 "$WAIT_NORMAL" || say "no wireless interfaces came up - see netifd/hostapd errors below"
+		say "ssid=$SSID_BASE country=$COUNTRY mode=per-band"
+	) &
+}

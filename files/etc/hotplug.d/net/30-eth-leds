@@ -1,0 +1,24 @@
+#!/bin/sh
+# Re-apply the vendor PHY LED registers when a wired port comes up.
+#
+# The QCA808X/QCA8075 PHYs are re-initialised on some link transitions, which
+# resets LED_CTRL back to its power-on value - the LED then sits solid on again
+# even though /etc/init.d/eth-leds programmed it correctly at boot. Re-applying
+# on "up" keeps the vendor behaviour after a cable is replugged or the link
+# renegotiates.
+#
+# Only the wired ports matter here; wireless and bridge devices are ignored.
+
+# eth2 is excluded on purpose: Linux owns that port's LEDs through the netdev
+# trigger, and re-running the vendor register writes would clobber it.
+case "$DEVICENAME" in
+eth0|eth1|eth3) ;;
+*) exit 0 ;;
+esac
+
+[ "$ACTION" = add ] || [ "$ACTION" = ifup ] || exit 0
+[ -x /etc/init.d/eth-leds ] || exit 0
+
+/etc/init.d/eth-leds recover >/dev/null 2>&1 &
+
+exit 0

@@ -1,0 +1,39 @@
+#!/bin/sh /etc/rc.common
+# SBE1V1K fan control.
+#
+# In mode 'auto' the daemon exits immediately and the kernel thermal zone keeps
+# full control of the fan - that is the default and needs no service at all.
+# In mode 'curve' procd supervises the daemon and restarts it if it dies; the
+# device-tree thermal zone stays armed underneath either way.
+
+START=95
+STOP=10
+
+USE_PROCD=1
+PROG=/usr/sbin/sbe1v1k-fanctl
+
+start_service() {
+	procd_open_instance fanctl
+	procd_set_param command "$PROG"
+	procd_set_param respawn 5 10 0
+	procd_set_param stderr 1
+	procd_set_param file /etc/config/fancontrol
+	procd_close_instance
+}
+
+service_triggers() {
+	procd_add_reload_trigger "fancontrol"
+}
+
+stop_service() {
+	# Hand the fan back to the kernel at a safe speed. The thermal zone
+	# governor will bring it down again on its next evaluation if the board
+	# is actually cool.
+	local pwm
+	for h in /sys/class/hwmon/hwmon*; do
+		[ "$(cat "$h/name" 2>/dev/null)" = "pwmfan" ] || continue
+		[ -w "$h/pwm1" ] || continue
+		pwm=$(uci -q get fancontrol.settings.max_pwm)
+		echo "${pwm:-255}" > "$h/pwm1" 2>/dev/null
+	done
+}

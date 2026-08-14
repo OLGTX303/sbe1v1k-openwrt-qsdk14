@@ -1,0 +1,8 @@
+# never commit build output or signing keys
+bin/
+build_dir/
+staging_dir/
+dl/
+tmp/
+*.pem
+key-build*

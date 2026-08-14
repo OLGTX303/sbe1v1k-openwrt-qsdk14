@@ -1,0 +1,17 @@
+{
+	"luci-app-fancontrol": {
+		"description": "Grant access to PWM fan control",
+		"read": {
+			"file": {
+				"/usr/libexec/fanctl-status": [ "exec" ]
+			},
+			"uci": [ "fancontrol" ]
+		},
+		"write": {
+			"file": {
+				"/etc/init.d/fancontrol": [ "exec" ]
+			},
+			"uci": [ "fancontrol" ]
+		}
+	}
+}

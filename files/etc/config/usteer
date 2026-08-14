@@ -1,0 +1,52 @@
+# Band steering for the SBE1V1K.
+#
+# MLO only helps Wi-Fi 7 clients: they associate to the MLD and use all three
+# links at once. A Wi-Fi 6 or older client can only sit on one link, and with a
+# single SSID across 2.4/5/6 GHz it lands on whichever it heard loudest during
+# the scan - almost always 2.4 GHz, because that band carries furthest. MLO has
+# no mechanism to move it afterwards, which is why such clients appear "stuck"
+# on 2.4 GHz.
+#
+# usteer watches associated clients and, when one has a good enough signal to
+# live on a faster band, sends it an 802.11v BSS Transition request. The
+# wifi-ifaces carry ieee80211k / bss_transition / mbo (set by
+# /etc/init.d/sbe1v1k-wifi) so clients can actually be steered - without those
+# this daemon could only disassociate them, not redirect them.
+#
+# This box is a single AP, so inter-AP roaming and load balancing are switched
+# off: all three "APs" usteer sees are links of one radio, and balancing client
+# counts across them is meaningless.
+
+config usteer
+	# Required: the init script resolves interfaces from this network.
+	option network 'lan'
+	option local_mode '1'
+	option ipv6 '0'
+	option syslog '1'
+	option debug_level '2'
+
+	# --- band steering ------------------------------------------------
+	# Re-evaluate each client every 2 minutes, and only consider moving one
+	# up a band when its signal is comfortably above the noise; steering a
+	# marginal client off 2.4 GHz just drops it.
+	option band_steering_interval 120
+	option band_steering_min_snr -70
+
+	# Give up after this many failed attempts. Some Wi-Fi 6 clients ignore
+	# BTM entirely; retrying them forever only generates churn.
+	option max_retry_band 3
+
+	# --- roaming assistance -------------------------------------------
+	option roam_scan_snr -75
+	option roam_scan_tries 4
+	option roam_trigger_snr -80
+	option roam_trigger_interval 60000
+	option roam_process_timeout 5000
+
+	# Kicking is a last resort - ask politely via BTM first, and only
+	# disassociate a client that has ignored repeated requests.
+	option roam_kick_delay 15000
+
+	# --- disabled on purpose ------------------------------------------
+	# Single AP: there is no second node to balance against.
+	option load_kick_enabled 0

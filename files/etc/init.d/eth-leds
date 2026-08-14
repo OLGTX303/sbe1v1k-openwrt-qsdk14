@@ -1,0 +1,119 @@
+#!/bin/sh /etc/rc.common
+# SBE1V1K ethernet port LEDs.
+#
+# Register values are lifted verbatim from the stock firmware's
+# /sbin/ETH_led_control.sh (recover()), recovered from the eMMC backup. They put
+# every port LED into the vendor's normal link/activity mode in PHY hardware.
+#
+# Why registers rather than Linux LED triggers:
+#  * The RTL8261N driver in this tree implements no LED ops at all, so the 10G
+#    port's LEDs cannot be reached through /sys/class/leds.
+#  * SSDK has no Realtek PHY support either.
+#  * On the QCA8081/QCA8075 ports a netdev trigger would rewrite LED_CTRL and
+#    fight these values, so the DT "leds" nodes were removed as well.
+#
+# Decoding the QCA808X words against the driver's bit definitions:
+#   0x8670 = SPEED2500_ON|TX_BLINK|RX_BLINK|SPEED1000_ON|SPEED100_ON|SPEED10_ON
+#            -> lit at any link speed, blinks on traffic, dark with no link
+#   0x19f0 = FULL_DUPLEX_ON|HALF_DUPLEX_ON|TX_ON_10MS|RX_ON_10MS
+#            |SPEED1000_ON|SPEED100_ON|SPEED10_ON
+#
+# The polarity register 0x901a is NOT touched by recover(); the kernel's
+# qca808x_config_init() sets QCA808X_LED_ACTIVE_HIGH there, which matches the
+# stock all_on() value of 0x46 (bit 6 set).
+#
+# PHY addresses: 0x12/0x13 QCA8075 (eth0/eth1, 1G), 0x1c QCA8081 (eth2, 2.5G),
+# 0x00 RTL8261N (eth3, 10G WAN).
+#
+# An earlier revision of this script sent every write to /dev/null, so a failing
+# ssdk_sh looked identical to success and the LEDs silently stayed in their
+# power-on state. Writes are now checked and the registers read back, and the
+# values are re-applied whenever a port comes up (a PHY re-init on link change
+# otherwise loses them).
+
+START=96
+
+SSDK=/usr/sbin/ssdk_sh
+TAG=eth-leds
+
+log() { logger -t "$TAG" "$*"; }
+
+# 1G QCA8075 x2 and 10G RTL8261N (MMD 30) only.
+#
+# PHY 0x1c (QCA8081, eth2) is deliberately absent: that port's LEDs are owned
+# by Linux through the netdev trigger in /etc/config/system, and that is the
+# arrangement that behaves correctly on hardware. Writing LED_CTRL here as well
+# would fight the trigger - whichever wrote last would win, which is exactly
+# how the port ended up stuck lit.
+LED_REGS="0x12:0x40078074:0x8670
+0x12:0x40078076:0x19f0
+0x13:0x40078074:0x8670
+0x13:0x40078076:0x19f0
+0x00:0x401e0011:0xb
+0x00:0x401e0015:0xfe00
+0x00:0x401e0016:0x31f
+0x00:0x401e0017:0x1ff
+0x00:0x401e0018:0x2e0"
+
+phy_set() {
+	local out rc
+	out=$("$SSDK" debug phy set "$1" "$2" "$3" 2>&1); rc=$?
+	[ "$rc" = 0 ] || log "write failed: phy $1 reg $2 = $3 (rc=$rc) $out"
+	return $rc
+}
+
+apply_leds() {
+	local fails=0 line addr reg val
+	echo "$LED_REGS" | while read -r line; do
+		[ -n "$line" ] || continue
+		addr=${line%%:*}; line=${line#*:}
+		reg=${line%%:*}; val=${line##*:}
+		phy_set "$addr" "$reg" "$val" || fails=$((fails + 1))
+	done
+	return 0
+}
+
+verify_leds() {
+	# Read back one QCA8075 word and one RTL8261N word so a failed write is
+	# visible in the log. eth2 is not read back here - Linux owns it.
+	local a b
+	a=$("$SSDK" debug phy get 0x12 0x40078074 2>&1 | tr -d '\r\n')
+	b=$("$SSDK" debug phy get 0x00 0x401e0015 2>&1 | tr -d '\r\n')
+	log "LED regs after apply: eth0 0x8074=[$a] eth3 0x1e0015=[$b]"
+}
+
+start() {
+	[ -x "$SSDK" ] || {
+		log "$SSDK missing - port LEDs left in power-on state"
+		return 0
+	}
+	apply_leds
+	verify_leds
+	log "port LEDs set to link/activity mode"
+}
+
+stop() {
+	:
+}
+
+on() {
+	phy_set 0x13 0x40078077 0xa000; phy_set 0x13 0x40078075 0xa000
+	phy_set 0x12 0x40078077 0xa000; phy_set 0x12 0x40078075 0xa000
+	phy_set 0x00 0x401e0013 0xA;    phy_set 0x00 0x401e0014 0x5
+}
+
+off() {
+	phy_set 0x13 0x40078077 0x8000; phy_set 0x13 0x40078075 0x8000
+	phy_set 0x12 0x40078077 0x8000; phy_set 0x12 0x40078075 0x8000
+	phy_set 0x00 0x401e0013 0xA;    phy_set 0x00 0x401e0014 0x0
+}
+
+recover() { apply_leds; verify_leds; }
+
+status() { verify_leds; }
+
+EXTRA_COMMANDS="on off recover status"
+EXTRA_HELP="	on	turn all port LEDs on
+	off	turn all port LEDs off
+	recover	restore normal link/activity behaviour
+	status	read back the eth0/eth3 LED control registers"

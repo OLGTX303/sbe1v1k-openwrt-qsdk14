@@ -1,0 +1,41 @@
+--- a/drivers/net/phy/qcom/qca808x.c
++++ b/drivers/net/phy/qcom/qca808x.c
+@@ -432,6 +432,17 @@
+ 		*offload_trigger |= QCA808X_LED_TX_BLINK;
+ 	if (test_bit(TRIGGER_NETDEV_RX, &rules))
+ 		*offload_trigger |= QCA808X_LED_RX_BLINK;
++	/* The generic "link" rule has no single hardware bit. Map it to
++	 * "on at any supported speed", which is what the trigger means and,
++	 * crucially, leaves the LED dark while the port has no carrier.
++	 * Without this the bit was silently dropped and the offloaded
++	 * pattern ended up with no link gating at all.
++	 */
++	if (test_bit(TRIGGER_NETDEV_LINK, &rules))
++		*offload_trigger |= QCA808X_LED_SPEED10_ON |
++				    QCA808X_LED_SPEED100_ON |
++				    QCA808X_LED_SPEED1000_ON |
++				    QCA808X_LED_SPEED2500_ON;
+ 	if (test_bit(TRIGGER_NETDEV_LINK_10, &rules))
+ 		*offload_trigger |= QCA808X_LED_SPEED10_ON;
+ 	if (test_bit(TRIGGER_NETDEV_LINK_100, &rules))
+@@ -448,10 +459,17 @@
+ 	if (rules && !*offload_trigger)
+ 		return -EOPNOTSUPP;
+ 
+-	/* Enable BLINK_CHECK_BYPASS by default to make the LED
+-	 * blink even with duplex or speed mode not enabled.
++	/* BLINK_CHECK_BYPASS lets the LED blink on traffic even when no
++	 * speed/duplex "on" bit is set. Only enable it in that case -
++	 * setting it unconditionally defeats the link gating above.
+ 	 */
+-	*offload_trigger |= QCA808X_LED_BLINK_CHECK_BYPASS;
++	if (!(*offload_trigger & (QCA808X_LED_SPEED10_ON |
++				  QCA808X_LED_SPEED100_ON |
++				  QCA808X_LED_SPEED1000_ON |
++				  QCA808X_LED_SPEED2500_ON |
++				  QCA808X_LED_HALF_DUPLEX_ON |
++				  QCA808X_LED_FULL_DUPLEX_ON)))
++		*offload_trigger |= QCA808X_LED_BLINK_CHECK_BYPASS;
+ 
+ 	return 0;
+ }

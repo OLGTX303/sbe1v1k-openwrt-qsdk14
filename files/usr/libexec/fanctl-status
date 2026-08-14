@@ -1,0 +1,24 @@
+#!/bin/sh
+# Read-only sensor dump for the LuCI fan control page.
+#
+# This exists so the web UI can be granted exec permission on exactly this
+# script instead of on /bin/sh - handing LuCI a generic shell would let anyone
+# holding the page's ACL run arbitrary commands as root.
+#
+# Output format, one record per line:
+#   zone <type> <millidegrees>
+#   pwm  <0-255>
+
+for z in /sys/class/thermal/thermal_zone*; do
+	[ -r "$z/type" ] && [ -r "$z/temp" ] || continue
+	printf 'zone %s %s\n' "$(cat "$z/type" 2>/dev/null)" "$(cat "$z/temp" 2>/dev/null)"
+done
+
+for h in /sys/class/hwmon/hwmon*; do
+	[ -r "$h/name" ] || continue
+	[ "$(cat "$h/name" 2>/dev/null)" = pwmfan ] || continue
+	[ -r "$h/pwm1" ] || continue
+	printf 'pwm %s\n' "$(cat "$h/pwm1" 2>/dev/null)"
+done
+
+exit 0

@@ -1,0 +1,53 @@
+--- a/drivers/net/phy/phy_device.c
++++ b/drivers/net/phy/phy_device.c
+@@ -3208,6 +3208,7 @@
+ 	enum led_default_state default_state;
+ 	struct led_classdev *cdev;
+ 	struct phy_led *phyled;
++	unsigned long modes = 0;
+ 	u32 index;
+ 	int err;
+ 
+@@ -3230,6 +3231,42 @@
+ 	if (phydev->drv->led_blink_set)
+ 		cdev->blink_set = phy_led_blink_set;
+ 
++	/*
++	 * Apply the DT polarity properties. Nothing on this kernel parses them
++	 * otherwise, so "active-low" in a PHY led node is silently ignored and a
++	 * board wired active-low shows every state inverted - the LED sits lit
++	 * whenever the LED logic says "off".
++	 */
++	if (of_property_read_bool(led, "active-low"))
++		set_bit(PHY_LED_ACTIVE_LOW, &modes);
++	if (of_property_read_bool(led, "inactive-high-impedance"))
++		set_bit(PHY_LED_INACTIVE_HIGH_IMPEDANCE, &modes);
++
++	if (modes) {
++		if (!phydev->drv->led_polarity_set)
++			return -EINVAL;
++
++		err = phydev->drv->led_polarity_set(phydev, index, modes);
++		if (err)
++			return err;
++	}
++
++	/*
++	 * Apply the DT "default-state" before the classdev is registered.
++	 * Without this the PHY LED control registers keep their reset value,
++	 * so a LED the hardware lights unconditionally stays lit even though
++	 * sysfs reports brightness 0.
++	 */
++	default_state = led_init_default_state_get(of_fwnode_handle(led));
++	if (default_state != LEDS_DEFSTATE_KEEP &&
++	    phydev->drv->led_brightness_set) {
++		cdev->brightness = (default_state == LEDS_DEFSTATE_ON) ?
++				   LED_FULL : LED_OFF;
++		err = phydev->drv->led_brightness_set(phydev, phyled->index,
++						      cdev->brightness);
++		if (err)
++			return err;
++	}
+ 
+ #ifdef CONFIG_LEDS_TRIGGERS
+ 	if (phydev->drv->led_hw_is_supported &&

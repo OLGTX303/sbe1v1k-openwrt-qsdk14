@@ -1,0 +1,16 @@
+--- a/qca/feeds/packages/net/sing-box/Makefile
++++ b/qca/feeds/packages/net/sing-box/Makefile
+@@ -29,7 +29,12 @@
+   SECTION:=net
+   CATEGORY:=Network
+   URL:=https://sing-box.sagernet.org
+-  DEPENDS:=$(GO_ARCH_DEPENDS) +ca-bundle +kmod-inet-diag +kmod-tun
++# QSDK ships no kernel-module packages (package/kernel/linux/modules does not
++# exist - every definition sits in modules.disabled), so these kmod-* packages
++# cannot be built. The equivalent symbols are compiled into the kernel instead
++# (see target/linux/feeds/ipq95xx/config-6.6), so the dependencies are dropped
++# rather than satisfied.
++  DEPENDS:=$(GO_ARCH_DEPENDS) +ca-bundle   # CONFIG_TUN/INET_DIAG=y
+   USERID:=sing-box=5566:sing-box=5566
+ endef
+ 
