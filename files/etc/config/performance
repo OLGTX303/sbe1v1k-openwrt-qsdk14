@@ -1,0 +1,10 @@
+config performance 'cpu'
+	# performance | ondemand | conservative | powersave | userspace
+	#
+	# The kernel default for this target is "performance" (see
+	# CONFIG_CPU_FREQ_DEFAULT_GOV_PERFORMANCE), which is what the stock
+	# firmware runs. Leaving it here keeps behaviour unchanged on upgrade.
+	option governor 'performance'
+
+	# Only consulted by the "userspace" governor.
+	option userspace_khz ''

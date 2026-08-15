@@ -1,0 +1,14 @@
+{
+	"admin/network/ecm": {
+		"title": "NSS Acceleration (ECM)",
+		"order": 25,
+		"action": {
+			"type": "view",
+			"path": "network/ecm"
+		},
+		"depends": {
+			"acl": [ "luci-app-ecm" ],
+			"uci": { "ecm": true }
+		}
+	}
+}

@@ -1,0 +1,54 @@
+ECM: drop dependencies this tree cannot provide.
+
+QSDK ships package/kernel/linux as "modules.disabled", so the generic kernel
+module packages do not exist: kmod-ipt-conntrack, kmod-vxlan, kmod-pppoe and
+kmod-bonding cannot be resolved and kmod-qca-nss-ecm-* is therefore
+unselectable.  The kernel features behind them are either built in already
+(PPPOE, NF_CONNTRACK) or not compiled by the standard variant at all (VXLAN is
+premium/nonss only).
+
+Bonding is also removed from the compiled feature set for ipq95xx, so
+CONFIG_BONDING is not needed - this board has four fixed ports and no LAG.
+
+Note the second kmod-bonding entry: its condition is false for ipq95xx, but
+the dependency evaluator still emitted it into the generated .ipk control
+file, so opkg failed at image install with "cannot find dependency
+kmod-bonding".  Reading tmp/.packageinfo is not enough to catch that - check
+the built package's control file.
+
+Separately, the package must be installed into the build tree first:
+    ./scripts/feeds install -p nss qca-nss-ecm
+
+--- a/qca/feeds/nss/clients/qca-nss-ecm/Makefile
++++ b/qca/feeds/nss/clients/qca-nss-ecm/Makefile
+@@ -53,11 +53,6 @@
+ 	+TARGET_ipq_ipq50xx:kmod-qca-nss-drv \
+ 	+TARGET_ipq_ipq50xx_64:kmod-qca-nss-drv \
+ 	+TARGET_ipq50xx:kmod-qca-nss-drv \
+-	+!(TARGET_ipq53xx_ipq53xx_32_QSDK_256||TARGET_ipq54xx_ipq54xx_32_QSDK_256):iptables-mod-extra \
+-	+!(TARGET_ipq53xx_ipq53xx_32_QSDK_256||TARGET_ipq54xx_ipq54xx_32_QSDK_256):kmod-ipt-conntrack \
+-	+(TARGET_ipq53xx_ipq53xx_32_QSDK_256||TARGET_ipq54xx_ipq54xx_32_QSDK_256):kmod-nf-conntrack \
+-	+!(TARGET_ipq53xx_ipq53xx_32_QSDK_256||TARGET_ipq54xx_ipq54xx_32_QSDK_256):kmod-vxlan \
+-	+kmod-pppoe @!LINUX_3_18 \
+ 	+PACKAGE_kmod-qca-ovsmgr:kmod-qca-ovsmgr
+   TITLE:=QCA NSS Enhanced Connection Manager (ECM)
+   FILES:=$(PKG_BUILD_DIR)/*.ko $(FILES_EXAMPLES) $(PKG_BUILD_DIR)/examples/ecm_ae_select.ko
+@@ -127,8 +122,7 @@
+ 	+TARGET_ipq96xx:kmod-qca-nss-sfe +TARGET_ipq96xx:kmod-qca-nss-ppe \
+ 	+TARGET_ipq52xx:kmod-qca-nss-sfe +TARGET_ipq52xx:kmod-qca-nss-ppe \
+ 	+PACKAGE_kmod-qca-hyfi-bridge:kmod-qca-hyfi-bridge \
+-	+!(TARGET_ipq53xx_ipq53xx_32_QSDK_256||TARGET_ipq54xx_ipq54xx_32_QSDK_256||TARGET_ipq54xx_ipq54xx_32_QSDK_256Open||TARGET_ipq53xx_ipq53xx_32_QSDK_256Open)&&(TARGET_ipq53xx||TARGET_ipq54xx):kmod-bonding \
+-	+TARGET_ipq95xx:kmod-bonding +PACKAGE_kmod-emesh-sp:kmod-emesh-sp
++	+PACKAGE_kmod-emesh-sp:kmod-emesh-sp
+ endef
+ 
+ define KernelPackage/qca-nss-ecm-standard/Description
+@@ -309,7 +303,7 @@
+ ECM_MAKE_OPTS+=ECM_INTERFACE_PPPOE_ENABLE=y
+ 
+ ifeq ($(LOCAL_VARIANT),standard)
+-ifeq ($(CONFIG_TARGET_ipq53xx)$(CONFIG_TARGET_ipq95xx)$(CONFIG_TARGET_ipq54xx),y)
++ifeq ($(CONFIG_TARGET_ipq53xx)$(CONFIG_TARGET_ipq54xx),y)
+ ifeq ($(CONFIG_TARGET_ipq53xx_ipq53xx_32_QSDK_256)$(CONFIG_TARGET_ipq54xx_ipq54xx_32_QSDK_256)$(CONFIG_TARGET_ipq54xx_ipq54xx_32_QSDK_256Open)$(CONFIG_TARGET_ipq53xx_ipq53xx_32_QSDK_256Open),)
+ ECM_MAKE_OPTS+=ECM_INTERFACE_BOND_ENABLE=y
+ endif

@@ -1,7 +1,7 @@
 #!/bin/sh /etc/rc.common
 # SBE1V1K wireless defaults.
 #
-# Default (MLO): one SSID, "SBE1V1K", as a single MLD spanning all
+# Default (MLO): one SSID as a single MLD spanning all
 # three links of the wiphy (phy00: 2.4 / 5 / 6 GHz). Legacy clients are not
 # excluded - a non-MLO station simply associates to one link of the MLD - so
 # separate per-band SSIDs are not needed alongside it.
@@ -29,6 +29,24 @@ EXPECTED_RADIOS=1
 SETTLE=8
 MAX_WAIT=240
 
+# Settings precedence, highest first:
+#   1. environment variable - a one-boot override from the console
+#   2. UCI /etc/config/sbe1v1k, which is what the LuCI page writes
+#   3. the built-in default below
+#
+# The environment deliberately stays on top: it is the escape hatch for a board
+# whose stored configuration leaves WiFi unable to come up, and it must not be
+# overridden by that same stored configuration.
+#
+# SSID and key are NOT read from here. They belong to /etc/config/wireless and
+# are edited under Network -> Wireless; duplicating them into a second file
+# would give two sources of truth for a credential.
+ucfg() {
+	local v
+	v=$(uci -q get sbe1v1k.mlo."$1" 2>/dev/null)
+	[ -n "$v" ] && echo "$v" || echo "$2"
+}
+
 SSID_BASE="${SBE1V1K_SSID:-SBE1V1K}"
 # Set a real key before flashing, or export SBE1V1K_KEY.
 WIFI_KEY="${SBE1V1K_KEY:-ChangeMeBeforeFlashing}"
@@ -38,7 +56,7 @@ WIFI_KEY="${SBE1V1K_KEY:-ChangeMeBeforeFlashing}"
 # are ignored and the domain comes from the firmware/BDF over WMI. The global
 # domain therefore always reads "00" - that is not a fault. The country still
 # has to reach hostapd, which is what setting it on each wifi-device does.
-COUNTRY="${SBE1V1K_COUNTRY:-$(jsonfilter -i /etc/board.json -e '@.wlan.defaults.country' 2>/dev/null)}"
+COUNTRY="${SBE1V1K_COUNTRY:-$(ucfg country "$(jsonfilter -i /etc/board.json -e '@.wlan.defaults.country' 2>/dev/null)")}"
 COUNTRY="${COUNTRY:-US}"
 MLD_NAME=mld0
 
@@ -54,8 +72,8 @@ MLD_NAME=mld0
 #
 # Because that can fail or stall, the widths are tried in order and fall back
 # rather than costing a working MLD - see start().
-HTMODE_5G_WIDE="${SBE1V1K_HT5:-EHT160}"
-HTMODE_6G_WIDE="${SBE1V1K_HT6:-EHT320}"
+HTMODE_5G_WIDE="${SBE1V1K_HT5:-$(ucfg htmode5 EHT160)}"
+HTMODE_6G_WIDE="${SBE1V1K_HT6:-$(ucfg htmode6 EHT320)}"
 HTMODE_5G_SAFE=EHT80
 HTMODE_6G_SAFE=EHT80
 
@@ -81,7 +99,7 @@ WAIT_NORMAL=20
 # chain - a 4x4 radio does not get a higher ceiling than a 2x2 one, it splits
 # the same EIRP budget across more chains. Nothing here bypasses regulatory
 # enforcement; the driver will still refuse anything above the limit.
-TXPOWER="${SBE1V1K_TXPOWER:-30}"
+TXPOWER="${SBE1V1K_TXPOWER:-$(ucfg txpower 30)}"
 
 # 802.11be has no 240 MHz channel width - the valid set is EHT20/40/80/160/320.
 # "240 MHz" is 320 MHz with one 80 MHz subchannel punctured out, expressed as a
@@ -94,7 +112,7 @@ TXPOWER="${SBE1V1K_TXPOWER:-30}"
 # subchannel index 12, so puncturing the bottom 80 MHz (indices 0-3) gives
 # 240 MHz without touching the primary:
 #   SBE1V1K_PUNCT6=15    # 0b0000000000001111
-SBE1V1K_PUNCT6="${SBE1V1K_PUNCT6:-0}"
+SBE1V1K_PUNCT6="${SBE1V1K_PUNCT6:-$(ucfg punct6 0)}"
 
 say() { logger -t sbe1v1k-wifi "$1"; echo "SBE1V1K-WIFI: $1" > /dev/console 2>/dev/null; }
 
@@ -363,7 +381,7 @@ start() {
 		# skipped entirely rather than recreating the section:
 		#   uci set wireless.$MLD_NAME.disabled=1; uci commit wireless
 		# SBE1V1K_MLO=0 in the environment does the same for one boot.
-		mlo_wanted=${SBE1V1K_MLO:-1}
+		mlo_wanted=${SBE1V1K_MLO:-$(ucfg enabled 1)}
 		[ "$(uci -q get wireless.$MLD_NAME.disabled)" = 1 ] && mlo_wanted=0
 
 		if [ "$mlo_wanted" = 1 ] && mlo_enable; then

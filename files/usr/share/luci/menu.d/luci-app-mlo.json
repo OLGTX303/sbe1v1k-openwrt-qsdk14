@@ -1,0 +1,14 @@
+{
+	"admin/network/mlo": {
+		"title": "MLO (Wi-Fi 7)",
+		"order": 24,
+		"action": {
+			"type": "view",
+			"path": "network/mlo"
+		},
+		"depends": {
+			"acl": [ "luci-app-mlo" ],
+			"uci": { "sbe1v1k": true }
+		}
+	}
+}

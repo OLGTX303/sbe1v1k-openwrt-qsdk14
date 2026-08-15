@@ -1,0 +1,17 @@
+{
+	"luci-app-cpuperf": {
+		"description": "Grant access to CPU frequency governor control",
+		"read": {
+			"file": {
+				"/usr/libexec/cpuperf-status": [ "exec" ]
+			},
+			"uci": [ "performance" ]
+		},
+		"write": {
+			"file": {
+				"/etc/init.d/cpuperf": [ "exec" ]
+			},
+			"uci": [ "performance" ]
+		}
+	}
+}

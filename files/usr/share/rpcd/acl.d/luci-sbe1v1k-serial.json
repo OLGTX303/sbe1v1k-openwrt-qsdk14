@@ -1,9 +1,17 @@
 {
 	"luci-sbe1v1k-serial": {
-		"description": "Read board manufacturing identity (serial, model, hw revision)",
+		"description": "Read board identity and MLO link status (overview and channel analysis)",
 		"read": {
 			"file": {
-				"/usr/libexec/sbe1v1k-vendorinfo": [ "exec" ]
+				"/usr/libexec/sbe1v1k-vendorinfo": [
+					"exec"
+				],
+				"/usr/libexec/sbe1v1k-wifilinks": [
+					"exec"
+				],
+				"/usr/libexec/sbe1v1k-wifiscan": [
+					"exec"
+				]
 			}
 		}
 	}

@@ -68,3 +68,18 @@ CONFIG_TUN=y
 CONFIG_INET_DIAG=y
 CONFIG_INET_TCP_DIAG=y
 CONFIG_INET_UDP_DIAG=y
+
+# --- Persistent overlay. fstools formats the overlay with mkfs.f2fs when
+# --- mkf2fs is installed, so the kernel must be able to mount what it wrote.
+# --- Shipping the tool without the filesystem left the root read-only, which
+# --- cost the network config, DHCP and the wifi calibration data.
+CONFIG_F2FS_FS=y
+
+# --- NSS ECM (Enhanced Connection Manager). These are the KCONFIG symbols the
+# --- qca-nss-ecm package declares; CHAIN_EVENTS and DSCPREMARK_EXT come from
+# --- QCA's own conntrack patches. BRIDGE_NETFILTER is what lets ECM see and
+# --- accelerate bridged flows - note it also makes bridged traffic traverse
+# --- nftables, which is a real change to the LAN data path.
+CONFIG_BRIDGE_NETFILTER=y
+CONFIG_NF_CONNTRACK_CHAIN_EVENTS=y
+CONFIG_NF_CONNTRACK_DSCPREMARK_EXT=y

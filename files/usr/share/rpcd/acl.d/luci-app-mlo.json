@@ -1,0 +1,17 @@
+{
+	"luci-app-mlo": {
+		"description": "Grant access to multi-link operation settings",
+		"read": {
+			"file": {
+				"/usr/libexec/sbe1v1k-wifilinks": [ "exec" ]
+			},
+			"uci": [ "sbe1v1k" ]
+		},
+		"write": {
+			"file": {
+				"/etc/init.d/sbe1v1k-wifi": [ "exec" ]
+			},
+			"uci": [ "sbe1v1k" ]
+		}
+	}
+}

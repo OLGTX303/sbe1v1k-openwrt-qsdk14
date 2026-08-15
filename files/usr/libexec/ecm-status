@@ -1,0 +1,48 @@
+#!/bin/sh
+# Read-only state of the NSS Enhanced Connection Manager, for the LuCI page.
+#
+# Narrow by design: the page holds exec permission on exactly this script
+# rather than on /bin/sh, so the ACL cannot become arbitrary root commands.
+# Nothing here writes.
+#
+# Output, one record per line:
+#   loaded <0|1>
+#   module <name> <refcount>
+#   frontend <nss|sfe|ppe>          a front end with a live debugfs directory
+#   stopped <v4> <v6>               1 = that family's front end is halted
+#   conns <n>                       accelerated connection count, when exported
+#   accel <engine>                  what UCI asks for
+#   autostart <0|1>
+
+command -v uci >/dev/null 2>&1 && {
+	printf 'accel %s\n' "$(uci -q get ecm.global.acceleration_engine || echo auto)"
+	printf 'autostart %s\n' "$(uci -q get ecm.global.autostart || echo 0)"
+}
+
+if grep -q '^ecm ' /proc/modules 2>/dev/null; then
+	printf 'loaded 1\n'
+else
+	printf 'loaded 0\n'
+fi
+
+# Related modules, so the page can show what the accelerator stack actually
+# consists of rather than just "on".
+awk '$1 ~ /^(ecm|qca_nss_ppe|qca_nss_sfe|qca_nss_dp)/ { print "module " $1 " " $3 }' \
+	/proc/modules 2>/dev/null
+
+D=/sys/kernel/debug/ecm
+for fe in nss sfe ppe; do
+	[ -d "$D/ecm_${fe}_ipv4" ] && printf 'frontend %s\n' "$fe"
+done
+
+if [ -r "$D/front_end_ipv4_stop" ]; then
+	printf 'stopped %s %s\n' \
+		"$(cat "$D/front_end_ipv4_stop" 2>/dev/null || echo -)" \
+		"$(cat "$D/front_end_ipv6_stop" 2>/dev/null || echo -)"
+fi
+
+for f in "$D/ecm_db/connection_count" "$D/ecm_db/connections/count"; do
+	[ -r "$f" ] && { printf 'conns %s\n' "$(cat "$f" 2>/dev/null)"; break; }
+done
+
+exit 0

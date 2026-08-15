@@ -1,0 +1,80 @@
+#!/bin/sh
+# Per-link view of the MLO MLD, for the LuCI overview.
+#
+# Why this exists: iwinfo has no concept of MLO. All three wifi-iface sections
+# point at the same MLD netdev (phy00-mld0), so iwinfo sees one BSS and LuCI
+# ends up showing a single band and listing the same client under all three
+# radios. The real per-link state is only available through nl80211, which "iw"
+# exposes but iwinfo does not.
+#
+# Output, one record per line:
+#   link <id> <addr> <freq_mhz> <width_mhz> <txpower_dbm>
+#   linkc <id> <center1_mhz|->     centre of the operating channel
+#   mldif <ifname>
+#   sta <mac> <links|->            links = comma list for MLO clients, - if not
+#
+# "linkc" is a separate record rather than two more fields on "link" so that
+# readers written against the older format keep working: 61_mlo.js matches the
+# link line with an anchored five-field regex and would drop it otherwise.
+#
+# Read-only: no configuration is touched, and no credentials are emitted.
+
+IF=$(uci -q get wireless.mld0.ifname)
+if [ -z "$IF" ]; then
+	for n in /sys/class/net/*mld*; do
+		[ -d "$n" ] || continue
+		IF=${n##*/}
+		break
+	done
+fi
+[ -n "$IF" ] && [ -d "/sys/class/net/$IF" ] || exit 0
+
+printf 'mldif %s\n' "$IF"
+
+# Per-link radio state. "iw dev <if> info" prints, for an MLD:
+#   link 0:
+#     addr xx:xx:...
+#     channel 6 (2437 MHz), width: 20 MHz, center1: 2437 MHz
+#     txpower 30.00 dBm
+iw dev "$IF" info 2>/dev/null | awk '
+	function emit() {
+		if (id == "") return
+		print "link " id " " addr " " freq " " width " " power
+		print "linkc " id " " center1
+	}
+	/^[[:space:]]*link [0-9]+:/ {
+		emit()
+		id = $2; sub(":", "", id)
+		addr = "-"; freq = "-"; width = "-"; power = "-"; center1 = "-"
+		next
+	}
+	id != "" && /^[[:space:]]*addr / { addr = $2; next }
+	id != "" && /MHz.*width:/ {
+		for (i = 1; i <= NF; i++) {
+			if ($i ~ /^\(/ && $(i+1) ~ /^MHz/) { freq = $i; gsub(/[()]/, "", freq) }
+			if ($i == "width:") width = $(i+1)
+			if ($i == "center1:") center1 = $(i+1)
+		}
+		next
+	}
+	id != "" && /^[[:space:]]*txpower / { power = $2; next }
+	END { emit() }
+'
+
+# Associated stations. An MLO client carries a link list in the header line:
+#   Station aa:bb:.. (on phy00-mld0 - link0, link1, link2)
+# A non-MLO client has no suffix - it sits on exactly one link, but nl80211
+# reports that only as assoc_link_id, which iw does not print here.
+iw dev "$IF" station dump 2>/dev/null | awk '
+	/^Station / {
+		mac = $2
+		links = "-"
+		if (match($0, /link[0-9, ]+/)) {
+			links = substr($0, RSTART, RLENGTH)
+			gsub(/[ ]/, "", links)
+		}
+		print "sta " mac " " links
+	}
+'
+
+exit 0

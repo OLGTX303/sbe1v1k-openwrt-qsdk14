@@ -1,0 +1,14 @@
+{
+	"admin/system/performance": {
+		"title": "CPU Performance",
+		"order": 46,
+		"action": {
+			"type": "view",
+			"path": "system/performance"
+		},
+		"depends": {
+			"acl": [ "luci-app-cpuperf" ],
+			"uci": { "performance": true }
+		}
+	}
+}

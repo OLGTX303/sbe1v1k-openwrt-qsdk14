@@ -1,0 +1,199 @@
+#!/bin/sh
+# Neighbour-AP list for the LuCI channel analysis page.
+#
+# Why this exists rather than "ubus call iwinfo scan":
+#
+#  * iwinfo's scan is synchronous. There is no separate scan interface on this
+#    board - the only wireless netdev is the MLD (phy00-mld0) - so the scan runs
+#    on the live AP and sweeps every channel the wiphy owns, which here is 11 +
+#    25 + 59. That takes far longer than the 20 s at which LuCI aborts an RPC
+#    (rpc.js: L.env.rpctimeout ?? 20), so the browser gave up before the reply
+#    arrived and the table stayed empty with no error shown anywhere.
+#
+#  * Splitting it into "trigger" and "dump" removes the deadline entirely. The
+#    dump reads the kernel's cached BSS table and returns immediately, so the
+#    page always renders something; the trigger runs detached and its results
+#    land in the cache for the next poll.
+#
+# Output is a JSON array shaped like the iwinfo scan reply so the caller can
+# consume either source unchanged.
+#
+# Read-only with respect to configuration: it starts a scan and reads results,
+# and touches nothing else.
+
+IF=$(uci -q get wireless.mld0.ifname)
+if [ -z "$IF" ]; then
+	for n in /sys/class/net/*mld*; do
+		[ -d "$n" ] || continue
+		IF=${n##*/}
+		break
+	done
+fi
+if [ -z "$IF" ]; then
+	for n in /sys/class/net/*/phy80211; do
+		[ -e "$n" ] || continue
+		n=${n%/phy80211}
+		IF=${n##*/}
+		break
+	done
+fi
+[ -n "$IF" ] && [ -d "/sys/class/net/$IF" ] || { echo '[]'; exit 0; }
+
+# Kick a fresh sweep for the next call. "scan trigger" returns as soon as the
+# request is queued; -EBUSY simply means one is already in flight, which is not
+# an error for us. Detached and silenced so a driver that refuses to scan on an
+# AP interface cannot stall or fail this script - the dump below still works,
+# because hostapd's own off-channel activity populates the same cache.
+(iw dev "$IF" scan trigger >/dev/null 2>&1 &) 2>/dev/null
+
+iw dev "$IF" scan dump 2>/dev/null | awk '
+	function esc(s) {
+		gsub(/\\/, "\\\\", s)
+		gsub(/"/, "\\\"", s)
+		gsub(/\t/, " ", s)
+		return s
+	}
+	function chan(f) {
+		if (f == 2484) return 14
+		if (f == 5935) return 2
+		if (f >= 5955) return (f - 5950) / 5
+		if (f >= 5000) return (f - 5000) / 5
+		if (f >= 2412) return (f - 2407) / 5
+		return 0
+	}
+	function band(f) {
+		if (f >= 5925) return 6
+		if (f >= 4900) return 5
+		if (f >= 2400) return 2
+		return 0
+	}
+	# Ordered set held as a comma-separated string: awk gives no iteration
+	# order for real arrays, and the caller compares these values literally.
+	function addcsv(cur, v) {
+		if (v == "") return cur
+		if (cur == "") return v
+		if (index("," cur ",", "," v ",") > 0) return cur
+		return cur "," v
+	}
+	function jarr(csv,   n, a, i, out) {
+		n = split(csv, a, ",")
+		out = "["
+		for (i = 1; i <= n; i++)
+			out = out (i > 1 ? "," : "") "\"" a[i] "\""
+		return out "]"
+	}
+	# iwinfo cipher and key-management names, lowercased the way rpcd emits
+	# them (rpc_iwinfo_add_bit_array with lowercase=true).
+	function cipname(s) {
+		if (s == "CCMP") return "ccmp"
+		if (s == "CCMP-256") return "ccmp-256"
+		if (s == "TKIP") return "tkip"
+		if (s == "GCMP") return "gcmp"
+		if (s == "GCMP-256") return "gcmp-256"
+		if (s == "WEP-40") return "wep40"
+		if (s == "WEP-104") return "wep104"
+		if (s ~ /^BIP/) return ""	# MFP, not part of the cipher list
+		return tolower(s)
+	}
+	function autname(s) {
+		if (s == "PSK" || s ~ /^PSK\//) return "psk"
+		if (s == "SAE" || s ~ /^SAE\//) return "sae"
+		if (s == "OWE") return "owe"
+		if (s ~ /802\.1X/ || s ~ /^IEEE/) return "802.1x"
+		return ""
+	}
+	# Mirrors iwinfo_parse_rsn(): 802.1X and PSK carry the version of the
+	# element they came from, while SAE and OWE always mean WPA3.
+	function wpaversions(   v) {
+		v = ""
+		if (haswpa1) v = addcsv(v, "1")
+		if (hasrsn && (index("," aut ",", ",psk,") || index("," aut ",", ",802.1x,")))
+			v = addcsv(v, "2")
+		if (index("," aut ",", ",sae,") || index("," aut ",", ",owe,"))
+			v = addcsv(v, "3")
+		return v
+	}
+	function encjson(   v, n, a, i, out) {
+		if (!priv && !hasrsn && !haswpa1)
+			return "{\"enabled\":false}"
+
+		out = "{\"enabled\":true"
+		v = wpaversions()
+
+		if (v != "") {
+			n = split(v, a, ",")
+			out = out ",\"wpa\":["
+			for (i = 1; i <= n; i++)
+				out = out (i > 1 ? "," : "") a[i]
+			out = out "],\"authentication\":" jarr(aut)
+		}
+		else {
+			# Privacy set with no RSN or WPA element is WEP. iw does not
+			# report whether shared-key auth is offered, so claim only the
+			# open variant rather than inventing one.
+			out = out ",\"wep\":[\"open\"]"
+			if (cip == "") cip = "wep40"
+		}
+
+		return out ",\"ciphers\":" jarr(cip) "}"
+	}
+	function flush_bss(   q) {
+		if (bssid == "") return
+		if (freq == 0) return
+		# iwinfo reports quality on a 0..70 scale derived from the signal
+		# level; mirror that so the caller renders the same badge.
+		q = sig + 110
+		if (q < 0) q = 0
+		if (q > 70) q = 70
+		printf "%s{\"bssid\":\"%s\",\"ssid\":\"%s\",\"mode\":\"Master\"", \
+		       (n++ ? "," : ""), esc(bssid), esc(ssid)
+		printf ",\"channel\":%d,\"mhz\":%d,\"band\":%d", chan(freq), freq, band(freq)
+		printf ",\"signal\":%d,\"quality\":%d,\"quality_max\":70", sig, q
+		if (sco != "")
+			printf ",\"ht_operation\":{\"secondary_channel_offset\":\"%s\"}", esc(sco)
+		if (vhtw != "")
+			printf ",\"vht_operation\":{\"channel_width\":%d,\"center_freq_seg1_idx\":%d,\"center_freq_seg2_idx\":%d}", \
+			       vhtw, vhts1, vhts2
+		printf ",\"encryption\":%s", encjson()
+		printf "}"
+		bssid = ""
+	}
+	BEGIN { printf "[" }
+	/^BSS [0-9a-fA-F:]+/ {
+		flush_bss()
+		bssid = $2
+		sub(/\(.*$/, "", bssid)
+		ssid = ""; freq = 0; sig = -100
+		sco = ""; vhtw = ""; vhts1 = 0; vhts2 = 0
+		priv = 0; hasrsn = 0; haswpa1 = 0; cip = ""; aut = ""
+		next
+	}
+	bssid != "" && /^[[:space:]]*capability:/ { if ($0 ~ /Privacy/) priv = 1; next }
+	bssid != "" && /^[[:space:]]*RSN:/ { hasrsn = 1; next }
+	bssid != "" && /^[[:space:]]*WPA:/ { haswpa1 = 1; next }
+	bssid != "" && /\* (Group|Pairwise) ciphers?:/ {
+		for (i = 1; i <= NF; i++)
+			if ($i ~ /^(CCMP|TKIP|GCMP|WEP|BIP)/)
+				cip = addcsv(cip, cipname($i))
+		next
+	}
+	bssid != "" && /\* Authentication suites:/ {
+		for (i = 4; i <= NF; i++)
+			aut = addcsv(aut, autname($i))
+		next
+	}
+	bssid != "" && /^[[:space:]]*freq:/ { freq = int($2 + 0); next }
+	bssid != "" && /^[[:space:]]*signal:/ { sig = int($2 + 0); next }
+	bssid != "" && /^[[:space:]]*SSID:/ {
+		ssid = $0
+		sub(/^[[:space:]]*SSID:[[:space:]]?/, "", ssid)
+		next
+	}
+	bssid != "" && /secondary channel offset:/ { sco = $NF; next }
+	bssid != "" && /\* channel width:/ { vhtw = int($4 + 0); next }
+	bssid != "" && /center freq segment 1:/ { vhts1 = int($NF + 0); next }
+	bssid != "" && /center freq segment 2:/ { vhts2 = int($NF + 0); next }
+	END { flush_bss(); printf "]\n" }
+'
+
+exit 0

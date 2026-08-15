@@ -1,0 +1,22 @@
+config mlo 'mlo'
+	# 1 = one SSID as a single MLD across 2.4 / 5 / 6 GHz.
+	# 0 = three separate per-band SSIDs (-2G / -5G / -6G).
+	option enabled '1'
+
+	# Channel width attempted first on each band. Both fall back to EHT80
+	# automatically if the MLD does not come up, so a value the regdomain
+	# will not allow costs time, not working WiFi.
+	option htmode5 'EHT160'
+	option htmode6 'EHT320'
+
+	# Requested TX power in dBm. cfg80211 clamps this to the regulatory
+	# ceiling for each band and channel, so 30 means "as much as allowed".
+	option txpower '30'
+
+	# 6 GHz preamble puncturing bitmap over the sixteen 20 MHz subchannels
+	# of the 320 MHz block. 0 = no puncturing (full 320 MHz).
+	option punct6 '0'
+
+	# Empty means take the country from /etc/board.json, which is where the
+	# board default lives. Set it here only to override that.
+	option country ''

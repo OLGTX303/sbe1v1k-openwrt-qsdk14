@@ -1,0 +1,40 @@
+#!/bin/sh
+# Read-only cpufreq dump for the LuCI performance page.
+#
+# Narrow on purpose: the page is granted exec on exactly this script rather
+# than on /bin/sh, so holding the page's ACL cannot turn into running arbitrary
+# commands as root. It reads sysfs and writes nothing.
+#
+# Output, one record per line:
+#   policy <name> <governor> <cur_khz> <min_khz> <max_khz>
+#   avail <governor> [<governor>...]
+#   freqs <khz> [<khz>...]        available frequencies, when the driver lists them
+#   load <1min> <5min> <15min>
+
+first=1
+
+for p in /sys/devices/system/cpu/cpufreq/policy*; do
+	[ -d "$p" ] || continue
+
+	printf 'policy %s %s %s %s %s\n' \
+		"${p##*/}" \
+		"$(cat "$p/scaling_governor" 2>/dev/null || echo '-')" \
+		"$(cat "$p/scaling_cur_freq" 2>/dev/null || echo 0)" \
+		"$(cat "$p/scaling_min_freq" 2>/dev/null || echo 0)" \
+		"$(cat "$p/scaling_max_freq" 2>/dev/null || echo 0)"
+
+	# The governor and frequency lists are identical across policies on this
+	# SoC - all four cores share one clock domain - so emit them once.
+	if [ "$first" = 1 ]; then
+		first=0
+		[ -r "$p/scaling_available_governors" ] &&
+			printf 'avail %s\n' "$(cat "$p/scaling_available_governors" 2>/dev/null)"
+		[ -r "$p/scaling_available_frequencies" ] &&
+			printf 'freqs %s\n' "$(cat "$p/scaling_available_frequencies" 2>/dev/null)"
+	fi
+done
+
+read -r l1 l5 l15 _ < /proc/loadavg 2>/dev/null
+[ -n "$l1" ] && printf 'load %s %s %s\n' "$l1" "$l5" "$l15"
+
+exit 0

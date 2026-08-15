@@ -1,0 +1,97 @@
+#!/bin/sh /etc/rc.common
+# CPU frequency governor for the IPQ9574's four A73 cores.
+#
+# The governors are built into the kernel rather than provided as modules
+# (CONFIG_CPU_FREQ_GOV_PERFORMANCE / _ONDEMAND / _CONSERVATIVE / _POWERSAVE /
+# _USERSPACE), so nothing needs loading - the policy is just written to sysfs.
+#
+# All cores on this SoC share one cpufreq policy, but the loop below writes to
+# every policy present rather than assuming policy0 is the only one.
+
+START=97
+
+CFG=performance
+TAG=cpuperf
+
+log() { logger -t "$TAG" "$*"; }
+
+policies() {
+	for p in /sys/devices/system/cpu/cpufreq/policy*; do
+		[ -d "$p" ] && echo "$p"
+	done
+}
+
+supported() {
+	local p
+	p=$(policies | head -1)
+	[ -n "$p" ] && cat "$p/scaling_available_governors" 2>/dev/null
+}
+
+apply() {
+	local gov khz p avail applied=0
+
+	config_load "$CFG"
+	config_get gov cpu governor 'performance'
+	config_get khz cpu userspace_khz ''
+
+	avail=$(supported)
+	if [ -z "$avail" ]; then
+		log "no cpufreq policy present - nothing to do"
+		return 0
+	fi
+
+	# Refuse a governor the kernel does not have rather than writing it and
+	# leaving the caller thinking it took effect.
+	case " $avail " in
+		*" $gov "*) ;;
+		*)
+			log "governor '$gov' not available (have: $avail) - leaving as is"
+			return 1
+			;;
+	esac
+
+	for p in $(policies); do
+		if echo "$gov" > "$p/scaling_governor" 2>/dev/null; then
+			applied=$((applied + 1))
+		else
+			log "failed to set $gov on ${p##*/}"
+		fi
+
+		# The userspace governor parks the clock until something writes a
+		# frequency, so set one here or the cores would sit at whatever the
+		# previous governor left behind.
+		if [ "$gov" = userspace ] && [ -n "$khz" ]; then
+			echo "$khz" > "$p/scaling_setspeed" 2>/dev/null \
+				|| log "failed to set ${khz}kHz on ${p##*/}"
+		fi
+	done
+
+	log "governor=$gov applied to $applied policy(ies)"
+	return 0
+}
+
+start() {
+	apply
+}
+
+stop() {
+	:
+}
+
+reload() {
+	apply
+}
+
+status() {
+	local p
+	for p in $(policies); do
+		echo "${p##*/}: governor=$(cat "$p/scaling_governor" 2>/dev/null)" \
+		     "cur=$(cat "$p/scaling_cur_freq" 2>/dev/null)kHz" \
+		     "min=$(cat "$p/scaling_min_freq" 2>/dev/null)kHz" \
+		     "max=$(cat "$p/scaling_max_freq" 2>/dev/null)kHz"
+	done
+	[ -n "$(policies)" ] || echo "no cpufreq policy present"
+}
+
+EXTRA_COMMANDS="status"
+EXTRA_HELP="	status	show the governor and current frequency of each policy"

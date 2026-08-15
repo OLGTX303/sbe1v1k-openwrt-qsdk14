@@ -1,0 +1,25 @@
+{
+  "luci-app-ecm": {
+    "description": "Grant access to NSS connection manager settings",
+    "read": {
+      "file": {
+        "/usr/libexec/ecm-status": [
+          "exec"
+        ]
+      },
+      "uci": [
+        "ecm"
+      ]
+    },
+    "write": {
+      "file": {
+        "/etc/init.d/qca-nss-ecm": [
+          "exec"
+        ]
+      },
+      "uci": [
+        "ecm"
+      ]
+    }
+  }
+}
